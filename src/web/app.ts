@@ -67,6 +67,9 @@ export function createWebApp(probotApp?: Probot): Express {
     res.locals.user = req.session?.user || null;
     res.locals.installations = req.session?.installations || [];
     res.locals.currentPath = req.path || "/";
+    res.locals.baseUrl =
+      process.env.BASE_URL ||
+      `${req.protocol}://${req.get("host") || "gitpr-bot.onrender.com"}`;
     const envSlug = process.env.GITHUB_APP_SLUG;
     res.locals.installUrl =
       (envSlug ? `https://github.com/apps/${envSlug}/installations/new` : null) ||
