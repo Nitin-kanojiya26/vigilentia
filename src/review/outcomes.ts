@@ -68,6 +68,39 @@ export async function markUnresolvedCommentsIgnored(
 }
 
 /**
+ * Automatically detects comments whose code was modified or deleted in newer commits
+ * (where GitHub sets line to null / thread is outdated) and marks them as 'fixed'.
+ */
+export async function autoResolveOutdatedComments(
+  repo: string,
+  prNumber: number,
+  existingGithubComments: Array<{ id: number | string; line?: number | null; path?: string }>
+): Promise<number> {
+  if (!repo || !prNumber || !existingGithubComments || existingGithubComments.length === 0) {
+    return 0;
+  }
+
+  // Find all GitHub comments that have been modified/deleted (GitHub sets line to null)
+  const outdatedGithubIds = existingGithubComments
+    .filter((gc) => gc.line === null || gc.line === undefined)
+    .map((gc) => Number(gc.id))
+    .filter((id) => !isNaN(id) && id > 0);
+
+  if (outdatedGithubIds.length === 0) {
+    return 0;
+  }
+
+  const result = await query(
+    `UPDATE comments
+     SET outcome = 'fixed', outcome_at = CURRENT_TIMESTAMP
+     WHERE repo = $1 AND pr_number = $2 AND github_comment_id = ANY($3::bigint[]) AND outcome = 'open';`,
+    [repo, prNumber, outdatedGithubIds]
+  );
+
+  return result.rowCount || 0;
+}
+
+/**
  * Calculates outcome counts and rates for an installation or set of installations.
  */
 export async function getOutcomeStats(installationIds: number[]): Promise<{

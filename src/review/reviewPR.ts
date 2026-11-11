@@ -4,6 +4,7 @@ import { shouldReviewFile, filterDuplicateComments } from "./filters.js";
 import { generateReview, ReviewComment } from "./llm.js";
 import { retrieveRules, formatRulesForPrompt } from "./rag.js";
 import { recordReviewResult, determineRuleTitle } from "./persistence.js";
+import { autoResolveOutdatedComments } from "./outcomes.js";
 
 export type OctokitInstance = Context["octokit"];
 
@@ -178,6 +179,24 @@ export async function reviewPullRequest(
     }
 
     const newComments = filterDuplicateComments(finalComments, existingComments);
+
+    // Auto-resolve any previously open comments whose code was modified or deleted in this commit
+    if (existingComments.length > 0) {
+      try {
+        const autoResolvedCount = await autoResolveOutdatedComments(
+          `${owner}/${repo}`,
+          pullNumber,
+          existingComments
+        );
+        if (autoResolvedCount > 0) {
+          log.info(
+            `[OUTCOMES] Automatically marked ${autoResolvedCount} outdated comment(s) as 'fixed' on ${owner}/${repo}#${pullNumber} because buggy code was deleted/modified.`
+          );
+        }
+      } catch (err: any) {
+        log.warn(`[WARN] Failed to auto-resolve outdated comments: ${err?.message || err}`);
+      }
+    }
 
     if (newComments.length === 0) {
       if (finalComments.length > 0) {

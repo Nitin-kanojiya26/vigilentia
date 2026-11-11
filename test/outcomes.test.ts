@@ -3,6 +3,7 @@ import {
   markThreadResolved,
   markThreadUnresolved,
   markUnresolvedCommentsIgnored,
+  autoResolveOutdatedComments,
   getOutcomeStats,
 } from "../src/review/outcomes.js";
 import * as db from "../src/db/client.js";
@@ -84,6 +85,45 @@ describe("PR Review Outcome Tracking (fixed vs ignored)", () => {
       expect(executedQuery).toContain("outcome = 'ignored'");
       expect(executedQuery).toContain("outcome = 'open'"); // Ensures fixed comments are NOT overwritten
       expect(queryParams).toEqual(["acme/web", 42]);
+    });
+  });
+
+  describe("autoResolveOutdatedComments", () => {
+    it("returns 0 if params or comments array is empty", async () => {
+      expect(await autoResolveOutdatedComments("", 1, [])).toBe(0);
+      expect(await autoResolveOutdatedComments("acme/web", 0, [{ id: 10, line: null }])).toBe(0);
+      expect(await autoResolveOutdatedComments("acme/web", 1, [])).toBe(0);
+    });
+
+    it("returns 0 if no comments are outdated (all lines exist)", async () => {
+      const updated = await autoResolveOutdatedComments("acme/web", 1, [
+        { id: 101, line: 15, path: "app.js" },
+        { id: 102, line: 25, path: "app.js" },
+      ]);
+      expect(updated).toBe(0);
+    });
+
+    it("updates comments to 'fixed' when their line is null (code modified or deleted)", async () => {
+      let executedQuery = "";
+      let queryParams: any[] = [];
+
+      vi.spyOn(db, "query").mockImplementation(async (sql: string, params?: any[]) => {
+        executedQuery = sql;
+        queryParams = params || [];
+        return { rows: [], rowCount: 1, command: "", oid: 0, fields: [] };
+      });
+
+      const updated = await autoResolveOutdatedComments("acme/web", 42, [
+        { id: 101, line: null, path: "app.js" },   // Outdated! Line deleted/modified
+        { id: 102, line: 25, path: "app.js" },     // Still active
+      ]);
+
+      expect(updated).toBe(1);
+      expect(executedQuery).toContain("outcome = 'fixed'");
+      expect(executedQuery).toContain("outcome = 'open'");
+      expect(queryParams[0]).toBe("acme/web");
+      expect(queryParams[1]).toBe(42);
+      expect(queryParams[2]).toEqual([101]);
     });
   });
 
