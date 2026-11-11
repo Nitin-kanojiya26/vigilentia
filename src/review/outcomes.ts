@@ -74,30 +74,57 @@ export async function markUnresolvedCommentsIgnored(
 export async function autoResolveOutdatedComments(
   repo: string,
   prNumber: number,
-  existingGithubComments: Array<{ id: number | string; line?: number | null; path?: string }>
+  existingGithubComments: Array<{
+    id: number | string;
+    line?: number | null;
+    original_line?: number | null;
+    path?: string;
+  }>
 ): Promise<number> {
   if (!repo || !prNumber || !existingGithubComments || existingGithubComments.length === 0) {
     return 0;
   }
 
   // Find all GitHub comments that have been modified/deleted (GitHub sets line to null)
-  const outdatedGithubIds = existingGithubComments
-    .filter((gc) => gc.line === null || gc.line === undefined)
-    .map((gc) => Number(gc.id))
-    .filter((id) => !isNaN(id) && id > 0);
+  const outdatedComments = existingGithubComments.filter(
+    (gc) => gc.line === null || gc.line === undefined
+  );
 
-  if (outdatedGithubIds.length === 0) {
+  if (outdatedComments.length === 0) {
     return 0;
   }
 
-  const result = await query(
-    `UPDATE comments
-     SET outcome = 'fixed', outcome_at = CURRENT_TIMESTAMP
-     WHERE repo = $1 AND pr_number = $2 AND github_comment_id = ANY($3::bigint[]) AND outcome = 'open';`,
-    [repo, prNumber, outdatedGithubIds]
-  );
+  const outdatedGithubIds = outdatedComments
+    .map((gc) => Number(gc.id))
+    .filter((id) => !isNaN(id) && id > 0);
 
-  return result.rowCount || 0;
+  let updatedCount = 0;
+
+  if (outdatedGithubIds.length > 0) {
+    const res = await query(
+      `UPDATE comments
+       SET outcome = 'fixed', outcome_at = CURRENT_TIMESTAMP
+       WHERE repo = $1 AND pr_number = $2 AND github_comment_id = ANY($3::bigint[]) AND outcome = 'open';`,
+      [repo, prNumber, outdatedGithubIds]
+    );
+    updatedCount += res.rowCount || 0;
+  }
+
+  // Fallback: match by file and original line in case github_comment_id was null
+  for (const gc of outdatedComments) {
+    const targetLine = gc.original_line ?? gc.line;
+    if (gc.path && targetLine) {
+      const res = await query(
+        `UPDATE comments
+         SET outcome = 'fixed', outcome_at = CURRENT_TIMESTAMP
+         WHERE repo = $1 AND pr_number = $2 AND file = $3 AND line = $4 AND outcome = 'open';`,
+        [repo, prNumber, gc.path, targetLine]
+      );
+      updatedCount += res.rowCount || 0;
+    }
+  }
+
+  return updatedCount;
 }
 
 /**

@@ -64,13 +64,17 @@
         <div class="stat-val">
           <%
             const hasDecided = data.outcomeRates && (data.outcomeRates.fixed_count + data.outcomeRates.ignored_count > 0);
+            const openComments = (data.outcomeRates && data.outcomeRates.open_count) || 0;
             const fixRateDisplay = hasDecided
               ? (data.outcomeRates.fixed_rate ?? data.outcomeRates.fixed_pct ?? 0) + '%'
-              : 'N/A';
+              : (openComments > 0 ? '0%' : 'N/A');
+            const fixDescDisplay = hasDecided
+              ? `${data.outcomeRates.fixed_count} resolved (${data.outcomeRates.ignored_count} ignored)`
+              : (openComments > 0 ? `${openComments} pending review resolution` : 'No reviews recorded');
           %>
           <%= fixRateDisplay %>
         </div>
-        <div class="stat-desc">Threads resolved</div>
+        <div class="stat-desc"><%= fixDescDisplay %></div>
       </div>
 
       <div class="stat-card">
@@ -141,12 +145,13 @@
         <div class="card-body">
           <%
             const hasDecidedRates = data.outcomeRates && (data.outcomeRates.fixed_count + data.outcomeRates.ignored_count > 0);
+            const totalOpen = (data.outcomeRates && data.outcomeRates.open_count) || 0;
             const fixPctDisplay = hasDecidedRates
               ? (data.outcomeRates.fixed_rate ?? data.outcomeRates.fixed_pct ?? 0) + '%'
-              : 'N/A';
+              : (totalOpen > 0 ? '0%' : 'N/A');
             const ignoredPctDisplay = hasDecidedRates
               ? (data.outcomeRates.ignored_rate ?? data.outcomeRates.ignored_pct ?? 0) + '%'
-              : 'N/A';
+              : (totalOpen > 0 ? '0%' : 'N/A');
           %>
           <div class="rates-summary">
             <div class="rate-stat">
@@ -158,7 +163,7 @@
               <span class="stat-label">Ignored (<%= (data.outcomeRates && data.outcomeRates.ignored_count) || 0 %>)</span>
             </div>
             <div class="rate-stat">
-              <span class="stat-number text-warning"><%= (data.outcomeRates && data.outcomeRates.open_count) || 0 %></span>
+              <span class="stat-number text-warning"><%= totalOpen %></span>
               <span class="stat-label">Open</span>
             </div>
           </div>
