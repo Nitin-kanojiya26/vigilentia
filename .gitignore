@@ -4,4 +4,3 @@ lib/
 .env
 .DS_Store
 coverage/
-PR_REVIEW_BOT_BUILD_GUIDE.md
