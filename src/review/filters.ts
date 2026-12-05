@@ -86,13 +86,31 @@ export function shouldReviewFile(file: ChangedFile): { review: boolean; reason?:
 
 
 export interface ExistingComment {
+    id?: number | string;
     path?: string;
     line?: number | null;
     original_line?: number | null;
+    in_reply_to_id?: number | null;
+    body?: string;
+    user?: {
+        type?: string | null;
+        login?: string | null;
+    } | null;
 }
 
 /**
- * Filters out comments that have already been posted on this PR to prevent duplicate spam across commits.
+ * Returns true if a comment was authored by a bot (or has no user metadata in unit tests).
+ */
+export function isBotReviewComment(comment: ExistingComment): boolean {
+    if (!comment.user || !comment.user.type) {
+        return true;
+    }
+    return comment.user.type === "Bot";
+}
+
+/**
+ * Filters out comments that the bot has already posted on this PR to prevent duplicate spam across commits.
+ * Human comments are ignored so a teammate's note never blocks the bot from reporting a bug.
  * Outdated comments (where GitHub sets line to null after a line is edited in a new commit)
  * are NOT treated as duplicates, allowing the bot to review new changes on previously flagged lines.
  */
@@ -103,7 +121,10 @@ export function filterDuplicateComments<T extends { file: string; line: number }
     const existingActiveLines = new Set<string>();
 
     for (const c of existingComments) {
-        // Only active (non-outdated) comments prevent duplicate postings.
+        // Ignore human comments; only deduplicate against active bot comments.
+        if (!isBotReviewComment(c)) {
+            continue;
+        }
         // When a user edits a line in a subsequent commit, GitHub sets c.line = null (outdated).
         if (c.path && c.line !== null && c.line !== undefined) {
             const normalizedPath = c.path.replace(/^\.?\//, "").trim();

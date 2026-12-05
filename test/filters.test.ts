@@ -150,4 +150,20 @@ describe("filterDuplicateComments", () => {
         expect(filtered[0].file).toBe("src/calc.js");
         expect(filtered[0].line).toBe(5);
     });
+
+    it("ignores human comments so they never block bot bug reports", () => {
+        const candidates = [
+            { file: "src/calc.js", line: 5, comment: "SQL injection risk", severity: "critical" as const },
+            { file: "src/calc.js", line: 10, comment: "Unhandled promise", severity: "high" as const },
+        ];
+
+        const existing = [
+            { path: "src/calc.js", line: 5, user: { type: "User", login: "teammate" } },
+            { path: "src/calc.js", line: 10, user: { type: "Bot", login: "vigilentia[bot]" } },
+        ];
+
+        const filtered = filterDuplicateComments(candidates, existing);
+        expect(filtered.length).toBe(1);
+        expect(filtered[0].line).toBe(5);
+    });
 });
