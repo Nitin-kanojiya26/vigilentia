@@ -6,6 +6,8 @@ import { reviewQueue } from "./queue/reviewQueue.js";
 import { createReviewWorker } from "./queue/worker.js";
 import { buildBullJobId } from "./queue/idempotency.js";
 import { learnFromReviewComment } from "./review/learner.js";
+import { replyToReviewQuestion } from "./review/reply.js";
+import { getDecryptedInstallationKey } from "./settings/service.js";
 import { createWebApp } from "./web/app.js";
 import {
   handleInstallationCreated,
@@ -25,8 +27,7 @@ interface AppOptions {
 
 let activeWebApp: Express | null = null;
 
-// Intercept HTTP server requests at the event level to ensure "/" and "/probot"
-// are handled by our application before Probot's defaultApp can trigger a 302 redirect.
+
 const originalOn = http.Server.prototype.on;
 const originalAddListener = http.Server.prototype.addListener;
 
@@ -132,11 +133,21 @@ const gitPrApp = (app: Probot, options?: AppOptions) => {
       });
 
       const installationId = context.payload.installation?.id;
+      const beforeSha =
+        context.payload.action === "synchronize"
+          ? (context.payload as any).before
+          : undefined;
+      const baseSha =
+        typeof beforeSha === "string" && beforeSha.length > 0 && !/^0+$/.test(beforeSha)
+          ? beforeSha
+          : undefined;
+
       const jobData = {
         owner: context.payload.repository.owner.login,
         repo: context.payload.repository.name,
         pullNumber: pr.number,
         headSha: livePR.head.sha,
+        baseSha,
         installationId,
       };
 
@@ -151,7 +162,7 @@ const gitPrApp = (app: Probot, options?: AppOptions) => {
     }
   );
 
-  // 3. Shadowing Engine: Learn team patterns from human review comments
+  // 3. Interactive PR Q&A + Shadowing Engine: Reply to questions in bot threads & learn team rules
   app.on("pull_request_review_comment.created", async (context) => {
     const comment = context.payload.comment;
 
@@ -165,6 +176,29 @@ const gitPrApp = (app: Probot, options?: AppOptions) => {
     context.log.info(
       `[INFO] Review comment received from ${author} on ${repoFullName}#${context.payload.pull_request.number}`
     );
+
+    if (comment.in_reply_to_id) {
+      const installationId = context.payload.installation?.id;
+      const apiKey = installationId
+        ? await getDecryptedInstallationKey(installationId).catch(() => null)
+        : null;
+
+      await replyToReviewQuestion(
+        context.octokit,
+        {
+          owner: context.payload.repository.owner.login,
+          repo: context.payload.repository.name,
+          pullNumber: context.payload.pull_request.number,
+          commentId: comment.id,
+          inReplyToId: comment.in_reply_to_id,
+          commentBody: comment.body,
+          diffHunk: comment.diff_hunk,
+          path: comment.path,
+        },
+        context.log,
+        apiKey || undefined
+      );
+    }
 
     await learnFromReviewComment(
       repoFullName,
