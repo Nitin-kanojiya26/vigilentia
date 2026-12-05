@@ -1,6 +1,6 @@
 import { Context } from "probot";
 import { getCommentableLines, numberedDiff } from "./diff.js";
-import { shouldReviewFile, filterDuplicateComments } from "./filters.js";
+import { shouldReviewFile, filterDuplicateComments, isBotReviewComment } from "./filters.js";
 import { generateReview, ReviewComment } from "./llm.js";
 import { retrieveRules, formatRulesForPrompt } from "./rag.js";
 import { recordReviewResult, determineRuleTitle } from "./persistence.js";
@@ -16,6 +16,7 @@ export interface ReviewParams {
   repo: string;
   pullNumber: number;
   headSha: string;
+  baseSha?: string;
   installationId?: number;
 }
 
@@ -46,21 +47,101 @@ export async function reviewPullRequest(
   log: Logger = console,
   customApiKey?: string
 ) {
-  const { owner, repo, pullNumber, headSha, installationId } = params;
+  const { owner, repo, pullNumber, headSha, baseSha, installationId } = params;
   const startTime = Date.now();
 
   log.info(`Starting review for ${owner}/${repo}#${pullNumber} at commit ${headSha.slice(0, 7)}`);
 
   try {
-    // 1. Fetch changed files from GitHub
-    const { data: files } = await octokit.rest.pulls.listFiles({
-      owner,
-      repo,
-      pull_number: pullNumber,
-      per_page: 100,
-    });
+    // 1. Fetch changed files from GitHub (incremental diff on synchronize, full PR diff on open)
+    let files: any[] = [];
+    let fetchedIncremental = false;
+    if (baseSha) {
+      try {
+        const { data: comparison } = await octokit.rest.repos.compareCommits({
+          owner,
+          repo,
+          base: baseSha,
+          head: headSha,
+        });
+        files = comparison.files || [];
+        fetchedIncremental = true;
+        log.info(
+          `Fetched ${files.length} incremental file(s) for ${baseSha.slice(0, 7)}..${headSha.slice(0, 7)} on PR #${pullNumber}`
+        );
+      } catch (compareErr: any) {
+        log.warn(
+          `[WARN] Incremental compareCommits failed (${compareErr?.message || compareErr}). Falling back to full PR file list.`
+        );
+      }
+    }
 
-    log.info(`Fetched ${files.length} file(s) from PR #${pullNumber}`);
+    if (!fetchedIncremental) {
+      const { data } = await octokit.rest.pulls.listFiles({
+        owner,
+        repo,
+        pull_number: pullNumber,
+        per_page: 100,
+      });
+      files = data;
+      log.info(`Fetched ${files.length} file(s) from PR #${pullNumber}`);
+    }
+
+    // 2. Fetch existing PR comments upfront for outdated cleanup + duplicate prevention
+    let existingComments: any[] = [];
+    try {
+      const { data } = await octokit.rest.pulls.listReviewComments({
+        owner,
+        repo,
+        pull_number: pullNumber,
+        per_page: 100,
+      });
+      existingComments = data;
+    } catch (err: any) {
+      log.warn(`[WARN] Could not fetch existing PR comments: ${err?.message || err}`);
+    }
+
+    // Auto-resolve outdated comments in DB and delete solved bot comments from GitHub
+    if (existingComments.length > 0) {
+      try {
+        const autoResolvedCount = await autoResolveOutdatedComments(
+          `${owner}/${repo}`,
+          pullNumber,
+          existingComments
+        );
+        if (autoResolvedCount > 0) {
+          log.info(
+            `[OUTCOMES] Automatically marked ${autoResolvedCount} outdated comment(s) as 'fixed' on ${owner}/${repo}#${pullNumber} because buggy code was deleted/modified.`
+          );
+        }
+      } catch (err: any) {
+        log.warn(`[WARN] Failed to auto-resolve outdated comments: ${err?.message || err}`);
+      }
+
+      const solvedBotComments = existingComments.filter(
+        (gc) =>
+          (gc.line === null || gc.line === undefined) &&
+          gc.user?.type === "Bot" &&
+          gc.id
+      );
+
+      for (const solved of solvedBotComments) {
+        try {
+          await octokit.rest.pulls.deleteReviewComment({
+            owner,
+            repo,
+            comment_id: Number(solved.id),
+          });
+          log.info(
+            `[CLEANUP] Deleted solved bot review comment #${solved.id} on ${owner}/${repo}#${pullNumber}.`
+          );
+        } catch (delErr: any) {
+          log.warn(
+            `[WARN] Could not delete solved bot comment #${solved.id}: ${delErr?.message || delErr}`
+          );
+        }
+      }
+    }
 
     // 2. Filter files and build diffs
     const diffsToReview: { filename: string; diff: string }[] = [];
@@ -134,9 +215,23 @@ export async function reviewPullRequest(
     }
     const rulesPrompt = formatRulesForPrompt(retrievedRules);
 
+    // Build list of active bot-flagged lines so Gemini skips repeating them
+    const alreadyFlaggedLines: string[] = [];
+    for (const c of existingComments) {
+      if (isBotReviewComment(c) && c.path && c.line !== null && c.line !== undefined) {
+        const cleanPath = normalizePath(c.path);
+        alreadyFlaggedLines.push(`${cleanPath}:${c.line}`);
+      }
+    }
+
     // 4. Ask Gemini to review the code with style guide awareness
     log.info(`Sending ${cappedDiffsToReview.length} file(s) to Gemini for review...`);
-    const rawAiComments = await generateReview(cappedDiffsToReview, rulesPrompt, customApiKey);
+    const rawAiComments = await generateReview(
+      cappedDiffsToReview,
+      rulesPrompt,
+      customApiKey,
+      alreadyFlaggedLines
+    );
     log.info(`Gemini returned ${rawAiComments.length} suggestion(s).`);
 
     // 5. Hallucination Defense: Drop comments on lines outside the diff
@@ -164,39 +259,8 @@ export async function reviewPullRequest(
     );
     const finalComments = validComments.slice(0, 10);
 
-    // 6. Deduplication Defense: Fetch existing comments to prevent posting duplicates across commits
-    let existingComments: any[] = [];
-    try {
-      const { data } = await octokit.rest.pulls.listReviewComments({
-        owner,
-        repo,
-        pull_number: pullNumber,
-        per_page: 100,
-      });
-      existingComments = data;
-    } catch (err: any) {
-      log.warn(`[WARN] Could not fetch existing PR comments for deduplication: ${err?.message || err}`);
-    }
-
+    // 6. Deduplication Defense: Filter out any bot comments already active on those lines
     const newComments = filterDuplicateComments(finalComments, existingComments);
-
-    // Auto-resolve any previously open comments whose code was modified or deleted in this commit
-    if (existingComments.length > 0) {
-      try {
-        const autoResolvedCount = await autoResolveOutdatedComments(
-          `${owner}/${repo}`,
-          pullNumber,
-          existingComments
-        );
-        if (autoResolvedCount > 0) {
-          log.info(
-            `[OUTCOMES] Automatically marked ${autoResolvedCount} outdated comment(s) as 'fixed' on ${owner}/${repo}#${pullNumber} because buggy code was deleted/modified.`
-          );
-        }
-      } catch (err: any) {
-        log.warn(`[WARN] Failed to auto-resolve outdated comments: ${err?.message || err}`);
-      }
-    }
 
     if (newComments.length === 0) {
       if (finalComments.length > 0) {

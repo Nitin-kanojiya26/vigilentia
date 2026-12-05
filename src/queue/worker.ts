@@ -34,7 +34,7 @@ export function createReviewWorker(app: Probot): Worker<ReviewJobData> {
   const worker = new Worker<ReviewJobData>(
     QUEUE_NAME,
     async (job: Job<ReviewJobData>) => {
-      const { owner, repo, pullNumber, headSha, installationId } = job.data;
+      const { owner, repo, pullNumber, headSha, baseSha, installationId } = job.data;
 
       // Idempotency check: Ensure duplicate deliveries for the same commit are discarded
       const hasLock = await acquireReviewLock(workerConnection, {
@@ -138,6 +138,7 @@ export function createReviewWorker(app: Probot): Worker<ReviewJobData> {
           repo,
           pullNumber,
           headSha,
+          baseSha,
           installationId,
         },
         app.log,

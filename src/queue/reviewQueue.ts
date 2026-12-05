@@ -6,6 +6,7 @@ export interface ReviewJobData {
   repo: string;
   pullNumber: number;
   headSha: string;
+  baseSha?: string;
   installationId?: number;
 }
 

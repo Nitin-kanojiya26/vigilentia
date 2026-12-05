@@ -53,7 +53,8 @@ export function parseAndValidateReview(rawText: string): ReviewComment[] {
 export async function generateReview(
   files: { filename: string; diff: string }[],
   styleRulesPrompt: string = "",
-  apiKeyOverride?: string
+  apiKeyOverride?: string,
+  alreadyFlaggedLines: string[] = []
 ): Promise<ReviewComment[]> {
   const apiKey = apiKeyOverride || process.env.LLM_API_KEY;
   if (!apiKey) {
@@ -72,9 +73,13 @@ export async function generateReview(
     ? `\n${styleRulesPrompt.trim()}\n`
     : "";
 
+  const skipLinesSection = alreadyFlaggedLines.length > 0
+    ? `\nALREADY FLAGGED LINES (do not repeat issues on these lines): ${alreadyFlaggedLines.slice(0, 50).join(", ")}\n`
+    : "";
+
   const prompt = `You are an expert senior software engineer reviewing a pull request.
 Review the following code diff for REAL bugs, security vulnerabilities (like eval, injection, unhandled errors), and style guide violations.
-${rulesSection}
+${rulesSection}${skipLinesSection}
 CRITICAL INSTRUCTIONS:
 1. For every issue, identify the exact line number from the 'L<number>: +' prefix.
 2. If code violates a team style guide rule listed above, explicitly mention the rule title in your comment.
