@@ -75,4 +75,21 @@ describe("LLM review validation", () => {
     });
     expect(parseAndValidateReview(invalidSeverity)).toEqual([]);
   });
+
+  it("accepts optional suggestion field for GitHub 1-click commit suggestions", () => {
+    const withSuggestion = JSON.stringify({
+      comments: [
+        {
+          file: "src/db.ts",
+          line: 14,
+          severity: "critical",
+          comment: "Use parameterized query to prevent SQL injection.",
+          suggestion: "const res = await db.query('SELECT * FROM users WHERE id = $1', [id]);",
+        },
+      ],
+    });
+    const parsed = parseAndValidateReview(withSuggestion);
+    expect(parsed).toHaveLength(1);
+    expect(parsed[0].suggestion).toContain("SELECT * FROM users WHERE id = $1");
+  });
 });

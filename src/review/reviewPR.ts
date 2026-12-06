@@ -310,13 +310,20 @@ export async function reviewPullRequest(
       return;
     }
 
-    // Map comments to GitHub's Review API structure
-    const githubComments = newComments.map((c) => ({
-      path: c.file,
-      line: c.line,
-      side: "RIGHT" as const,
-      body: `**[${c.severity.toUpperCase()}]** ${c.comment}`,
-    }));
+    // Map comments to GitHub's Review API structure (with optional GitHub suggestion block)
+    const githubComments = newComments.map((c) => {
+      const cleanSuggestion = c.suggestion?.replace(/^```[\w]*\n?|```$/g, "").trim();
+      const suggestionBlock = cleanSuggestion
+        ? `\n\n\`\`\`suggestion\n${cleanSuggestion}\n\`\`\``
+        : "";
+
+      return {
+        path: c.file,
+        line: c.line,
+        side: "RIGHT" as const,
+        body: `**[${c.severity.toUpperCase()}]** ${c.comment}${suggestionBlock}`,
+      };
+    });
 
     const { data: createdReview } = await octokit.rest.pulls.createReview({
       owner,

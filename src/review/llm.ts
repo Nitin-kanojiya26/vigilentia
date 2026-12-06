@@ -6,6 +6,7 @@ export const CommentSchema = z.object({
   line: z.number().int().positive(),
   severity: z.enum(["low", "medium", "high", "critical"]),
   comment: z.string().min(1).max(600),
+  suggestion: z.string().max(1500).optional(),
   rule_title: z.string().optional(),
 });
 
@@ -87,7 +88,8 @@ CRITICAL INSTRUCTIONS:
 4. Be constructive, concise, and specific.
 5. Return at most 8 comments. If the code has no bugs, return: {"comments": []}.
 6. Return JSON ONLY matching this schema:
-   {"comments": [{"file": string, "line": number, "severity": "low"|"medium"|"high"|"critical", "comment": string}]}
+   {"comments": [{"file": string, "line": number, "severity": "low"|"medium"|"high"|"critical", "comment": string, "suggestion"?: string}]}
+   If there is a safe, exact replacement for the flagged line, put ONLY the replacement code in "suggestion" (no markdown backticks).
 
 CODE DIFFS:
 ${diffsText}`;
