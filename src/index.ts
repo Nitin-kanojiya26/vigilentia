@@ -174,7 +174,7 @@ const gitPrApp = (app: Probot, options?: AppOptions) => {
     const repoFullName = context.payload.repository.full_name;
     const author = comment.user?.login ?? "human";
     context.log.info(
-      `[INFO] Review comment received from ${author} on ${repoFullName}#${context.payload.pull_request.number}`
+      `[INFO] Review comment received from ${author} on ${repoFullName}#${context.payload.pull_request.number} (in_reply_to_id=${comment.in_reply_to_id || "none"})`
     );
 
     if (comment.in_reply_to_id) {

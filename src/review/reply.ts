@@ -268,9 +268,23 @@ export async function replyToReviewQuestion(
     );
     return true;
   } catch (err: any) {
+    const requiredPerms = err?.response?.headers?.["x-accepted-github-permissions"];
     log.warn(
-      `[WARN] Failed to reply to review comment #${commentId}: ${err?.message || err}`
+      `[WARN] Failed to reply to review comment #${commentId} (status=${err?.status || "unknown"}, requiredPerms=${requiredPerms || "n/a"}): ${err?.message || err}`
     );
+
+    if (Number(err?.status) === 403) {
+      await octokit.rest.pulls
+        .createReplyForReviewComment({
+          owner,
+          repo,
+          pull_number: pullNumber,
+          comment_id: commentId,
+          body: `Could not push auto-fix commit (\`403 Resource not accessible by integration\`). Please verify **Contents: Read and write** (and **Workflows: Read and write** if editing workflow files) is enabled and accepted under **GitHub Settings → Applications → Installed GitHub Apps → Configure**.`,
+        })
+        .catch(() => null);
+    }
+
     return false;
   }
 }
