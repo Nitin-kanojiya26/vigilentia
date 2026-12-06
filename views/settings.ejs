@@ -88,7 +88,7 @@
           <% } else { %>
             <div style="margin-bottom: 16px;">
               <p style="color: var(--text-muted); font-size: 0.85rem; margin-bottom: 10px;">
-                Requires a Google Gemini API key (<a href="https://aistudio.google.com/app/apikey" target="_blank" rel="noopener" style="color: var(--text-main);">AI Studio &nearr;</a>).
+                Requires a Google Gemini API key (<a href="https://aistudio.google.com/app/apikey" target="_blank" rel="noopener" class="text-link">AI Studio &nearr;</a>).
               </p>
               <form action="/settings/key" method="POST">
                 <input type="hidden" name="_csrf" value="<%= csrfToken %>">
@@ -115,11 +115,11 @@
             <p class="card-subtitle">Parsed and indexed with pgvector RAG per PR.</p>
           </div>
           <% if (settings.index_status === 'indexed') { %>
-            <span class="badge badge-success">Indexed (v<%= settings.guide_version %>)</span>
+            <span class="badge badge-success">Synced &middot; Rev <%= settings.guide_version %></span>
           <% } else if (settings.index_status === 'failed') { %>
-            <span class="badge badge-danger">Failed</span>
+            <span class="badge badge-danger">Sync Failed</span>
           <% } else { %>
-            <span class="badge badge-secondary"><%= settings.index_status === 'not_configured' ? 'Not Configured' : (settings.index_status || 'Pending') %> (v<%= settings.guide_version %>)</span>
+            <span class="badge badge-secondary"><%= settings.index_status === 'not_configured' ? 'Not Configured' : (settings.index_status || 'Pending') %> &middot; Rev <%= settings.guide_version %></span>
           <% } %>
         </div>
 
@@ -133,8 +133,7 @@
                 name="guide_md"
                 id="guide_md"
                 class="form-control code-editor"
-                rows="24"
-                style="min-height: 480px;"
+                rows="22"
                 maxlength="20000"
                 placeholder="# Team Style Guide&#10;&#10;## 1. Rule Title&#10;Explanation..."
                 required

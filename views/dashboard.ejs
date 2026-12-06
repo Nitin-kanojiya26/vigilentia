@@ -260,7 +260,7 @@
     const rawData = <%- JSON.stringify(data) %>;
 
     Chart.defaults.font.family = "'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
-    Chart.defaults.color = "#a1a1aa";
+    Chart.defaults.color = "#8A8A93";
 
     const handlePointerHover = (event, elements) => {
       if (event.native && event.native.target) {
@@ -268,13 +268,13 @@
       }
     };
 
-    // 1. Comments per Week Line Chart (Vivid Sky Blue with Glowing Gradient)
+    // 1. Comments per Week Line Chart (Monochrome + Soft Lavender Accent)
     const weeklyCanvas = document.getElementById("commentsPerWeekChart");
     if (weeklyCanvas && rawData.commentsPerWeek && rawData.commentsPerWeek.length > 0) {
       const ctx = weeklyCanvas.getContext('2d');
       const gradient = ctx.createLinearGradient(0, 0, 0, 240);
-      gradient.addColorStop(0, 'rgba(56, 189, 248, 0.28)');
-      gradient.addColorStop(1, 'rgba(56, 189, 248, 0.00)');
+      gradient.addColorStop(0, 'rgba(200, 182, 255, 0.16)');
+      gradient.addColorStop(1, 'rgba(200, 182, 255, 0.00)');
 
       new Chart(weeklyCanvas, {
         type: "line",
@@ -283,19 +283,19 @@
           datasets: [{
             label: "Comments",
             data: rawData.commentsPerWeek.map(d => Number(d.count)),
-            borderColor: "#38bdf8",
-            borderWidth: 2.5,
+            borderColor: "#C8B6FF",
+            borderWidth: 2,
             tension: 0.35,
             fill: true,
             backgroundColor: gradient,
-            pointBackgroundColor: "#38bdf8",
-            pointBorderColor: "#0c0c0c",
+            pointBackgroundColor: "#C8B6FF",
+            pointBorderColor: "#111113",
             pointBorderWidth: 2,
-            pointRadius: 4,
-            pointHoverRadius: 7,
-            pointHoverBackgroundColor: "#ffffff",
-            pointHoverBorderColor: "#38bdf8",
-            pointHoverBorderWidth: 3,
+            pointRadius: 3.5,
+            pointHoverRadius: 6,
+            pointHoverBackgroundColor: "#F4F4F5",
+            pointHoverBorderColor: "#C8B6FF",
+            pointHoverBorderWidth: 2.5,
           }]
         },
         options: {
@@ -309,10 +309,10 @@
           plugins: {
             legend: { display: false },
             tooltip: {
-              backgroundColor: "#18181b",
-              titleColor: "#ffffff",
-              bodyColor: "#e4e4e7",
-              borderColor: "#3f3f46",
+              backgroundColor: "#18181B",
+              titleColor: "#F4F4F5",
+              bodyColor: "#8A8A93",
+              borderColor: "#222226",
               borderWidth: 1,
               padding: 10,
               cornerRadius: 6,
@@ -327,24 +327,36 @@
           },
           scales: {
             x: {
-              grid: { color: "rgba(255, 255, 255, 0.06)" },
-              ticks: { color: "#a1a1aa", font: { size: 11, weight: 500 } }
+              grid: { color: "#222226" },
+              ticks: { color: "#8A8A93", font: { size: 11, weight: 500 } }
             },
             y: {
               beginAtZero: true,
-              grid: { color: "rgba(255, 255, 255, 0.06)" },
-              ticks: { color: "#a1a1aa", precision: 0, font: { size: 11, weight: 500 } }
+              grid: { color: "#222226" },
+              ticks: { color: "#8A8A93", precision: 0, font: { size: 11, weight: 500 } }
             }
           }
         }
       });
     }
 
-    // 2. Top 5 Rules Bar Chart (Vibrant Violet / Indigo Palette)
+    // 2. Top 5 Rules Bar Chart (Stepped Soft Lavender Monochrome)
     const topRulesCanvas = document.getElementById("topRulesChart");
     if (topRulesCanvas && rawData.topRules && rawData.topRules.length > 0) {
-      const barColors = ["#6366f1", "#8b5cf6", "#a855f7", "#c084fc", "#ec4899"];
-      const barHoverColors = ["#818cf8", "#a78bfa", "#c084fc", "#d8b4fe", "#f472b6"];
+      const barColors = [
+        "rgba(200, 182, 255, 0.90)",
+        "rgba(200, 182, 255, 0.68)",
+        "rgba(200, 182, 255, 0.50)",
+        "rgba(200, 182, 255, 0.34)",
+        "rgba(200, 182, 255, 0.22)"
+      ];
+      const barHoverColors = [
+        "#C8B6FF",
+        "rgba(200, 182, 255, 0.85)",
+        "rgba(200, 182, 255, 0.68)",
+        "rgba(200, 182, 255, 0.52)",
+        "rgba(200, 182, 255, 0.38)"
+      ];
 
       new Chart(topRulesCanvas, {
         type: "bar",
@@ -354,7 +366,7 @@
             data: rawData.topRules.map(r => Number(r.count)),
             backgroundColor: rawData.topRules.map((_, i) => barColors[i % barColors.length]),
             hoverBackgroundColor: rawData.topRules.map((_, i) => barHoverColors[i % barHoverColors.length]),
-            borderRadius: 6,
+            borderRadius: 5,
             borderSkipped: false,
           }]
         },
@@ -365,10 +377,10 @@
           plugins: {
             legend: { display: false },
             tooltip: {
-              backgroundColor: "#18181b",
-              titleColor: "#ffffff",
-              bodyColor: "#e4e4e7",
-              borderColor: "#3f3f46",
+              backgroundColor: "#18181B",
+              titleColor: "#F4F4F5",
+              bodyColor: "#8A8A93",
+              borderColor: "#222226",
               borderWidth: 1,
               padding: 10,
               cornerRadius: 6,
@@ -387,7 +399,7 @@
             x: {
               grid: { display: false },
               ticks: {
-                color: "#a1a1aa",
+                color: "#8A8A93",
                 font: { size: 11, weight: 500 },
                 maxRotation: 0,
                 autoSkip: true,
@@ -395,15 +407,15 @@
             },
             y: {
               beginAtZero: true,
-              grid: { color: "rgba(255, 255, 255, 0.06)" },
-              ticks: { color: "#a1a1aa", precision: 0, font: { size: 11, weight: 500 } }
+              grid: { color: "#222226" },
+              ticks: { color: "#8A8A93", precision: 0, font: { size: 11, weight: 500 } }
             }
           }
         }
       });
     }
 
-    // 3. Outcome Breakdown Doughnut Chart (Vivid Semantic Colors & Interactive Pop)
+    // 3. Outcome Breakdown Doughnut Chart (Restrained Severity Tones)
     const outcomeCanvas = document.getElementById("outcomeChart");
     if (outcomeCanvas && (rawData.outcomeRates.fixed_count > 0 || rawData.outcomeRates.ignored_count > 0 || rawData.outcomeRates.open_count > 0)) {
       new Chart(outcomeCanvas, {
@@ -416,23 +428,23 @@
               Number(rawData.outcomeRates.ignored_count),
               Number(rawData.outcomeRates.open_count)
             ],
-            backgroundColor: ["#10b981", "#ef4444", "#f59e0b"],
-            hoverBackgroundColor: ["#34d399", "#f87171", "#fbbf24"],
-            borderColor: "#0c0c0c",
+            backgroundColor: ["#A3D9A5", "#F87171", "#8A8A93"],
+            hoverBackgroundColor: ["#B8E6BA", "#FCA5A5", "#A1A1AA"],
+            borderColor: "#111113",
             borderWidth: 3,
-            hoverOffset: 8,
+            hoverOffset: 6,
           }]
         },
         options: {
           responsive: true,
           maintainAspectRatio: false,
-          cutout: "68%",
+          cutout: "70%",
           onHover: handlePointerHover,
           plugins: {
             legend: {
               position: "bottom",
               labels: {
-                color: "#d4d4d8",
+                color: "#8A8A93",
                 font: { size: 11, weight: 500 },
                 padding: 14,
                 usePointStyle: true,
@@ -440,10 +452,10 @@
               }
             },
             tooltip: {
-              backgroundColor: "#18181b",
-              titleColor: "#ffffff",
-              bodyColor: "#e4e4e7",
-              borderColor: "#3f3f46",
+              backgroundColor: "#18181B",
+              titleColor: "#F4F4F5",
+              bodyColor: "#8A8A93",
+              borderColor: "#222226",
               borderWidth: 1,
               padding: 10,
               cornerRadius: 6,
