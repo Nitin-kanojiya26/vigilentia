@@ -196,6 +196,9 @@ export async function replyToReviewQuestion(
 
     const botParticipated = threadComments.some((c) => c.user?.type === "Bot");
     if (!botParticipated) {
+      log.info(
+        `[REPLY] Skipping comment #${commentId}: bot did not participate in thread #${inReplyToId}.`
+      );
       return false;
     }
 
@@ -207,7 +210,8 @@ export async function replyToReviewQuestion(
         body: c.body || "",
       }));
 
-    if (commentBody.trim().toLowerCase().startsWith("/fix") && path) {
+    const isFixCommand = /^(\/?fix)(\s|$)/i.test(commentBody.trim());
+    if (isFixCommand && path) {
       const commitSha = await applyAutoFixToPR(
         octokit,
         {
