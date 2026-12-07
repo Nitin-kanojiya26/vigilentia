@@ -1,10 +1,18 @@
 import { Context } from "probot";
 import { getCommentableLines, numberedDiff } from "./diff.js";
 import { shouldReviewFile, filterDuplicateComments, isBotReviewComment } from "./filters.js";
-import { generateReview, ReviewComment } from "./llm.js";
+import { generateReview, generateFullFileFix, ReviewComment } from "./llm.js";
 import { retrieveRules, formatRulesForPrompt } from "./rag.js";
 import { recordReviewResult, determineRuleTitle } from "./persistence.js";
 import { autoResolveOutdatedComments } from "./outcomes.js";
+import { buildPrFixContext } from "../indexer/context.js";
+import { generateTemplateFix, normalizeCategory } from "./templates.js";
+import { validateFixPatch } from "./validator.js";
+import {
+  recordFailedFix,
+  getRecentFailedFixes,
+  formatFailedFixesForPrompt,
+} from "./failedFixes.js";
 
 export type OctokitInstance = Context["octokit"];
 
@@ -18,6 +26,8 @@ export interface ReviewParams {
   headSha: string;
   baseSha?: string;
   installationId?: number;
+  repoId?: number;
+  isStale?: () => Promise<boolean>;
 }
 
 export interface Logger {
@@ -261,6 +271,20 @@ export async function reviewPullRequest(
     }
     const rulesPrompt = formatRulesForPrompt(retrievedRules);
 
+    // Build on-demand, blob-SHA-cached symbol context (respects INDEX_ENABLED kill switch)
+    const fixContext = await buildPrFixContext(
+      octokit,
+      {
+        owner,
+        repo,
+        headSha,
+        changedFiles: cappedDiffsToReview.map((d) => d.filename),
+        installationId,
+        repoId: params.repoId,
+      },
+      log
+    );
+
     // Build list of active bot-flagged lines so Gemini skips repeating them
     const alreadyFlaggedLines: string[] = [];
     for (const c of existingComments) {
@@ -371,20 +395,167 @@ export async function reviewPullRequest(
       return;
     }
 
-    // Map comments to GitHub's Review API structure (with optional GitHub suggestion block)
-    const githubComments = newComments.map((c) => {
-      const cleanSuggestion = c.suggestion?.replace(/^```[\w]*\n?|```$/g, "").trim();
-      const suggestionBlock = cleanSuggestion
-        ? `\n\n\`\`\`suggestion\n${cleanSuggestion}\n\`\`\``
-        : "";
+    // Abort before posting if a newer commit push has superseded this job
+    if (params.isStale && (await params.isStale())) {
+      log.info(`[QUEUE] Aborting stale review for ${owner}/${repo}#${pullNumber} (${headSha.slice(0, 7)}) before posting.`);
+      await completeCheckRun("neutral", "Superseded by newer commit", "A newer push arrived for this PR.");
+      return;
+    }
 
-      return {
+    // Build validated comments: deterministic template first, LLM full-file fallback, 4-stage validation
+    const githubComments: Array<{
+      path: string;
+      line: number;
+      start_line?: number;
+      start_side?: "RIGHT";
+      side: "RIGHT";
+      body: string;
+    }> = [];
+
+    for (const c of newComments) {
+      const category = normalizeCategory(c.category || c.comment);
+      const fullSource = fixContext.fileContents.get(c.file);
+      const legalLines = commentableLinesMap.get(c.file);
+
+      let explanationText = c.comment;
+      if (
+        category === "hardcoded-secret" &&
+        !explanationText.toLowerCase().includes("rotate this secret")
+      ) {
+        explanationText += " Rotate this secret; it is exposed in git history.";
+      }
+
+      // Kill switch / indexing failure / missing full source => explanation-only, never unvalidated suggestion
+      if (!fixContext.enabled || fixContext.failed || !fullSource) {
+        const fallbackCode = c.suggestion?.replace(/^```[\w]*\n?|```$/g, "").trim();
+        const codeBlock = fallbackCode ? `\n\n\`\`\`js\n${fallbackCode}\n\`\`\`` : "";
+        githubComments.push({
+          path: c.file,
+          line: c.line,
+          side: "RIGHT",
+          body: `**[${c.severity.toUpperCase()}]** ${explanationText}${codeBlock}`,
+        });
+        continue;
+      }
+
+      // 1. Try deterministic template first
+      const templateFix = category ? generateTemplateFix(category, fullSource, c.line) : null;
+      let startLine = templateFix?.startLine ?? c.startLine ?? c.line;
+      let endLine = templateFix?.endLine ?? c.line;
+      let replacement = templateFix?.replacement;
+      const extraPatch = templateFix?.extraPatch;
+
+      if (templateFix?.explanationNote && !explanationText.includes(templateFix.explanationNote)) {
+        explanationText = `${explanationText} ${templateFix.explanationNote}`;
+      }
+
+      // 2. LLM full-file fallback if no deterministic template matched
+      if (!replacement) {
+        const failedExamples = await getRecentFailedFixes(installationId, category || undefined, 3);
+        const failedPrompt = formatFailedFixesForPrompt(failedExamples);
+        const syms = fixContext.symbolIndex.get(c.file);
+        const importsSummary = syms?.imports
+          .map((i) => `${i.source}: [${i.names.join(", ")}]`)
+          .join("\n");
+
+        const llmFix = await generateFullFileFix({
+          filePath: c.file,
+          fullSource,
+          flaggedLine: c.line,
+          issueDescription: explanationText,
+          category,
+          importsSummary,
+          failedExamplesPrompt: failedPrompt,
+          apiKeyOverride: customApiKey,
+        });
+
+        if (llmFix) {
+          startLine = llmFix.startLine;
+          endLine = llmFix.endLine;
+          replacement = llmFix.replacement;
+        } else if (c.suggestion) {
+          replacement = c.suggestion.replace(/^```[\w]*\n?|```$/g, "").trim();
+        }
+      }
+
+      if (!replacement) {
+        githubComments.push({
+          path: c.file,
+          line: c.line,
+          side: "RIGHT",
+          body: `**[${c.severity.toUpperCase()}]** ${explanationText}`,
+        });
+        continue;
+      }
+
+      // 3. Validate patch in memory across all 4 checks
+      const validation = await validateFixPatch({
+        filePath: c.file,
+        originalSource: fullSource,
+        startLine,
+        endLine,
+        replacement,
+        extraPatch,
+        category,
+      });
+
+      // Check that every line in startLine..endLine is inside the PR diff and no unapplied extraPatch is required
+      let rangeInDiff = Boolean(legalLines);
+      if (legalLines) {
+        for (let ln = startLine; ln <= endLine; ln++) {
+          if (!legalLines.has(ln)) {
+            rangeInDiff = false;
+            break;
+          }
+        }
+      }
+
+      if (!validation.valid || !rangeInDiff || extraPatch) {
+        if (!validation.valid) {
+          log.warn(
+            `[VALIDATOR] Rejected suggestion on ${c.file}:${startLine}-${endLine} (${validation.failingCheck}: ${validation.reason})`
+          );
+          await recordFailedFix({
+            installationId,
+            repoId: params.repoId,
+            category: category || "general",
+            badSuggestion: replacement,
+            failingCheck: validation.failingCheck || "unknown",
+          });
+        }
+
+        const extraSnippet = extraPatch ? `${extraPatch.replacement}\n\n` : "";
+        githubComments.push({
+          path: c.file,
+          line: c.line,
+          side: "RIGHT",
+          body: `**[${c.severity.toUpperCase()}]** ${explanationText}\n\n\`\`\`js\n${extraSnippet}${replacement}\n\`\`\``,
+        });
+        continue;
+      }
+
+      // Validated single- or multi-line suggestion inside PR diff
+      const commentPayload: {
+        path: string;
+        line: number;
+        start_line?: number;
+        start_side?: "RIGHT";
+        side: "RIGHT";
+        body: string;
+      } = {
         path: c.file,
-        line: c.line,
-        side: "RIGHT" as const,
-        body: `**[${c.severity.toUpperCase()}]** ${c.comment}${suggestionBlock}`,
+        line: endLine,
+        side: "RIGHT",
+        body: `**[${c.severity.toUpperCase()}]** ${explanationText}\n\n\`\`\`suggestion\n${replacement}\n\`\`\``,
       };
-    });
+
+      if (startLine < endLine) {
+        commentPayload.start_line = startLine;
+        commentPayload.start_side = "RIGHT";
+      }
+
+      githubComments.push(commentPayload);
+    }
 
     const { data: createdReview } = await octokit.rest.pulls.createReview({
       owner,

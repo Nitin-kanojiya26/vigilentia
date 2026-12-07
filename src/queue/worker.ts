@@ -1,7 +1,13 @@
 import { Worker, Job } from "bullmq";
 import Redis from "ioredis";
 import { Probot } from "probot";
-import { ReviewJobData, CommentJobData, QUEUE_NAME, COMMENT_QUEUE_NAME } from "./reviewQueue.js";
+import {
+  ReviewJobData,
+  CommentJobData,
+  QUEUE_NAME,
+  COMMENT_QUEUE_NAME,
+  buildLatestPrShaKey,
+} from "./reviewQueue.js";
 import { reviewPullRequest } from "../review/reviewPR.js";
 import { replyToReviewQuestion } from "../review/reply.js";
 import { learnFromReviewComment } from "../review/learner.js";
@@ -36,7 +42,17 @@ export function createReviewWorker(app: Probot): Worker<ReviewJobData> {
   const worker = new Worker<ReviewJobData>(
     QUEUE_NAME,
     async (job: Job<ReviewJobData>) => {
-      const { owner, repo, pullNumber, headSha, baseSha, installationId } = job.data;
+      const { owner, repo, pullNumber, headSha, baseSha, installationId, repoId } = job.data;
+
+      // Cancel stale job if a newer commit push has already arrived for this PR
+      const latestShaKey = buildLatestPrShaKey(owner, repo, pullNumber);
+      const latestSha = await workerConnection.get(latestShaKey).catch(() => null);
+      if (latestSha && latestSha !== headSha) {
+        app.log.info(
+          `[QUEUE] Cancelling stale job for ${owner}/${repo}#${pullNumber} (${headSha.slice(0, 7)}); newer commit ${latestSha.slice(0, 7)} arrived.`
+        );
+        return;
+      }
 
       // Idempotency check: Ensure duplicate deliveries for the same commit are discarded
       const hasLock = await acquireReviewLock(workerConnection, {
@@ -142,6 +158,11 @@ export function createReviewWorker(app: Probot): Worker<ReviewJobData> {
           headSha,
           baseSha,
           installationId,
+          repoId,
+          isStale: async () => {
+            const latest = await workerConnection.get(latestShaKey).catch(() => null);
+            return Boolean(latest && latest !== headSha);
+          },
         },
         app.log,
         apiKey || undefined

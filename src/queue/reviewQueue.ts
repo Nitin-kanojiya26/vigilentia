@@ -8,6 +8,7 @@ export interface ReviewJobData {
   headSha: string;
   baseSha?: string;
   installationId?: number;
+  repoId?: number;
 }
 
 export interface CommentJobData {
@@ -38,6 +39,10 @@ redisConnection.on("error", (err: any) => {
 
 export const QUEUE_NAME = "pr-reviews";
 export const COMMENT_QUEUE_NAME = "pr-comments";
+
+export function buildLatestPrShaKey(owner: string, repo: string, pullNumber: number): string {
+  return `pr-latest-sha:${owner.toLowerCase()}:${repo.toLowerCase()}:${pullNumber}`;
+}
 
 export const reviewQueue = new Queue<ReviewJobData>(QUEUE_NAME, {
   connection: redisConnection,

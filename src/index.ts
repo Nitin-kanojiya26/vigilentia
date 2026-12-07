@@ -2,7 +2,7 @@ import "./env.js";
 import http from "node:http";
 import type { Express } from "express";
 import { Probot } from "probot";
-import { reviewQueue, commentQueue } from "./queue/reviewQueue.js";
+import { reviewQueue, commentQueue, redisConnection, buildLatestPrShaKey } from "./queue/reviewQueue.js";
 import { createReviewWorker, createCommentWorker } from "./queue/worker.js";
 import { buildBullJobId } from "./queue/idempotency.js";
 import { pool } from "./db/client.js";
@@ -168,7 +168,12 @@ const gitPrApp = (app: Probot, options?: AppOptions) => {
         headSha: livePR.head.sha,
         baseSha,
         installationId,
+        repoId: context.payload.repository.id,
       };
+
+      // Record latest SHA for this PR so any older queued/running job cancels itself
+      const latestShaKey = buildLatestPrShaKey(jobData.owner, jobData.repo, jobData.pullNumber);
+      await redisConnection.set(latestShaKey, jobData.headSha, "EX", 3600).catch(() => null);
 
       const jobId = buildBullJobId(jobData);
 
