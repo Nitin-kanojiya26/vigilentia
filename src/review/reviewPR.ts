@@ -52,6 +52,47 @@ export async function reviewPullRequest(
 
   log.info(`Starting review for ${owner}/${repo}#${pullNumber} at commit ${headSha.slice(0, 7)}`);
 
+  // Start GitHub Check Run (non-fatal if Checks permission is not enabled)
+  let checkRunId: number | null = null;
+  try {
+    const checksApi = (octokit.rest as any)?.checks;
+    if (checksApi?.create) {
+      const { data: checkRun } = await checksApi.create({
+        owner,
+        repo,
+        name: "Vigilentia AI Review",
+        head_sha: headSha,
+        status: "in_progress",
+        started_at: new Date().toISOString(),
+      });
+      checkRunId = checkRun?.id || null;
+    }
+  } catch {
+    // Non-fatal: Checks: Read & write may not be enabled on older installations
+  }
+
+  async function completeCheckRun(
+    conclusion: "success" | "neutral",
+    title: string,
+    summary: string
+  ) {
+    if (!checkRunId) return;
+    try {
+      const checksApi = (octokit.rest as any)?.checks;
+      await checksApi?.update?.({
+        owner,
+        repo,
+        check_run_id: checkRunId,
+        status: "completed",
+        conclusion,
+        completed_at: new Date().toISOString(),
+        output: { title, summary },
+      });
+    } catch {
+      // Ignore non-fatal check-run update failures
+    }
+  }
+
   try {
     // 1. Fetch changed files from GitHub (incremental diff on synchronize, full PR diff on open)
     let files: any[] = [];
@@ -185,6 +226,11 @@ export async function reviewPullRequest(
           durationMs: Date.now() - startTime,
         });
       }
+      await completeCheckRun(
+        "success",
+        "No reviewable code changes",
+        "Skipped non-code, lockfile, or generated files."
+      );
       return;
     }
 
@@ -267,6 +313,11 @@ export async function reviewPullRequest(
         log.info(
           `[INFO] All ${finalComments.length} detected issue(s) were already commented on in previous commits. Skipping redundant review post.`
         );
+        await completeCheckRun(
+          "success",
+          "Review up to date",
+          "All detected issues were already flagged on previous commits."
+        );
         return;
       }
 
@@ -280,6 +331,11 @@ export async function reviewPullRequest(
         });
         if (existingReviews.length > 0) {
           log.info(`[INFO] PR #${pullNumber} was already reviewed previously. Skipping duplicate approval comment.`);
+          await completeCheckRun(
+            "success",
+            "No new issues found",
+            "Checked newly pushed changes. Clean work!"
+          );
           return;
         }
       } catch {
@@ -307,6 +363,11 @@ export async function reviewPullRequest(
           durationMs: Date.now() - startTime,
         });
       }
+      await completeCheckRun(
+        "success",
+        "No issues found",
+        "Checked changed files. No bugs, security issues, or style violations found."
+      );
       return;
     }
 
@@ -380,8 +441,19 @@ export async function reviewPullRequest(
         comments: persistedComments,
       });
     }
+
+    await completeCheckRun(
+      "success",
+      `Posted ${newComments.length} review comment(s)`,
+      `Vigilentia analyzed ${cappedDiffsToReview.length} file(s) and posted ${newComments.length} recommendation(s).`
+    );
   } catch (error: any) {
     log.error(`[ERROR] Review failed for PR #${pullNumber}:`, error);
+    await completeCheckRun(
+      "neutral",
+      "Review encountered an error",
+      error?.message || "Unexpected error during PR review."
+    );
     if (params.installationId) {
       const isRateLimit =
         String(error?.status) === "429" || String(error?.message).includes("429");
