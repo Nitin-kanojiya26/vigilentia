@@ -1,0 +1,26 @@
+{
+  "vuln-sql-injection-01.js": {
+    "expected": [{ "category": "sql-injection", "line": 14, "severity": "critical" }]
+  },
+  "safe-sql-injection-01.js": { "expected": [] },
+  "vuln-xss-01.js": {
+    "expected": [{ "category": "xss", "line": 15, "severity": "high" }]
+  },
+  "safe-xss-01.js": { "expected": [] },
+  "vuln-path-traversal-01.js": {
+    "expected": [{ "category": "path-traversal", "line": 13, "severity": "high" }]
+  },
+  "safe-path-traversal-01.js": { "expected": [] },
+  "vuln-command-injection-01.js": {
+    "expected": [{ "category": "command-injection", "line": 12, "severity": "critical" }]
+  },
+  "safe-command-injection-01.js": { "expected": [] },
+  "vuln-hardcoded-secret-01.js": {
+    "expected": [{ "category": "hardcoded-secret", "line": 5, "severity": "high" }]
+  },
+  "safe-hardcoded-secret-01.js": { "expected": [] },
+  "vuln-weak-crypto-01.js": {
+    "expected": [{ "category": "weak-crypto", "line": 14, "severity": "medium" }]
+  },
+  "safe-weak-crypto-01.js": { "expected": [] }
+}
