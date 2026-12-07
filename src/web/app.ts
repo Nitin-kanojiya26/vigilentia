@@ -6,6 +6,7 @@ import { Probot } from "probot";
 import { checkHealth } from "../health.js";
 import { csrfProtection } from "./csrf.js";
 import { authRouter } from "./auth.js";
+import { PgSessionStore } from "./sessionStore.js";
 import { settingsRouter } from "../settings/routes.js";
 import { dashboardRouter } from "../dashboard/routes.js";
 
@@ -44,9 +45,11 @@ export function createWebApp(probotApp?: Probot): Express {
   app.use(express.urlencoded({ extended: true }));
   app.use(cookieParser());
 
-  // 3. Server-side session configuration
+  // 3. Server-side session configuration (PostgreSQL-backed in non-test environments)
+  const sessionStore = process.env.NODE_ENV === "test" ? undefined : new PgSessionStore();
   app.use(
     session({
+      store: sessionStore,
       secret: process.env.SESSION_SECRET || "gitpr-dev-session-secret-change-in-prod",
       resave: false,
       saveUninitialized: false,
