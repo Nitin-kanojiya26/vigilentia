@@ -8,20 +8,25 @@ describe("Database Migration System", () => {
     const migrationsDir = path.join(process.cwd(), "db", "migrations");
     expect(fs.existsSync(migrationsDir)).toBe(true);
 
-    const files = fs.readdirSync(migrationsDir).filter((f) => f.endsWith(".sql"));
-    expect(files.length).toBeGreaterThanOrEqual(1);
+    const files = fs.readdirSync(migrationsDir).filter((f) => f.endsWith(".sql")).sort();
+    expect(files.length).toBeGreaterThanOrEqual(2);
 
+    let combinedSql = "";
     for (const file of files) {
       const content = fs.readFileSync(path.join(migrationsDir, file), "utf8");
       expect(content).toContain("CREATE TABLE");
-      // Must contain our core multi-tenant tables
-      expect(content).toContain("installations");
-      expect(content).toContain("installation_settings");
-      expect(content).toContain("rules");
-      expect(content).toContain("reviews");
-      expect(content).toContain("comments");
-      expect(content).toContain("webhook_deliveries");
+      combinedSql += "\n" + content;
     }
+
+    // Combined schema must contain all core multi-tenant and index tables
+    expect(combinedSql).toContain("installations");
+    expect(combinedSql).toContain("installation_settings");
+    expect(combinedSql).toContain("rules");
+    expect(combinedSql).toContain("reviews");
+    expect(combinedSql).toContain("comments");
+    expect(combinedSql).toContain("webhook_deliveries");
+    expect(combinedSql).toContain("file_index");
+    expect(combinedSql).toContain("failed_fixes");
   });
 
   it("handles non-existent migration folder gracefully", async () => {
