@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import express from "express";
-import { ensureAuthenticated, ensureInstallationAccess, authRouter } from "../src/web/auth.js";
+import { ensureAuthenticated, ensureInstallationAccess, authRouter, sanitizeReturnTo } from "../src/web/auth.js";
 import { csrfProtection } from "../src/web/csrf.js";
 
 describe("Authentication & Multi-Tenant Authorization Security", () => {
@@ -272,6 +272,17 @@ describe("Authentication & Multi-Tenant Authorization Security", () => {
 
       expect(result.status).toBe(302);
       expect(result.location).toContain("/?error=");
+    });
+  });
+
+  describe("sanitizeReturnTo", () => {
+    it("allows safe relative paths and blocks external or protocol-relative URLs", () => {
+      expect(sanitizeReturnTo("/dashboard")).toBe("/dashboard");
+      expect(sanitizeReturnTo("/settings?installation_id=42")).toBe("/settings?installation_id=42");
+      expect(sanitizeReturnTo("https://evil.com")).toBe("/dashboard");
+      expect(sanitizeReturnTo("//evil.com")).toBe("/dashboard");
+      expect(sanitizeReturnTo("/\\evil.com")).toBe("/dashboard");
+      expect(sanitizeReturnTo(undefined)).toBe("/dashboard");
     });
   });
 });

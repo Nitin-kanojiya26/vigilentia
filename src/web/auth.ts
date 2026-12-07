@@ -56,12 +56,26 @@ export function ensureInstallationAccess(req: Request, res: Response, next: Next
   next();
 }
 
+/**
+ * Prevents open-redirect attacks by allowing only relative paths starting with a single '/'.
+ */
+export function sanitizeReturnTo(raw: unknown, fallback = "/dashboard"): string {
+  if (typeof raw !== "string") {
+    return fallback;
+  }
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith("/") || trimmed.startsWith("//") || trimmed.startsWith("/\\")) {
+    return fallback;
+  }
+  return trimmed;
+}
+
 export const authRouter = Router();
 
 // GET /auth/login - Start GitHub OAuth flow
 authRouter.get("/login", (req: Request, res: Response) => {
   const clientId = process.env.CLIENT_ID;
-  const returnTo = String(req.query.returnTo || "/dashboard");
+  const returnTo = sanitizeReturnTo(req.query.returnTo);
 
   if (!clientId) {
     if (process.env.NODE_ENV !== "production") {
@@ -148,7 +162,7 @@ authRouter.get("/dev-login", async (req: Request, res: Response) => {
   };
   req.session.installations = instIds;
 
-  const returnTo = String(req.query.returnTo || "/dashboard");
+  const returnTo = sanitizeReturnTo(req.query.returnTo);
   res.redirect(returnTo);
 });
 
@@ -282,9 +296,10 @@ authRouter.get("/callback", async (req: Request, res: Response) => {
     };
     req.session.installations = userInstallations;
 
-    const destination =
+    const destination = sanitizeReturnTo(
       req.session.returnTo ||
-      (installation_id ? `/settings?installation_id=${encodeURIComponent(String(installation_id))}` : "/dashboard");
+        (installation_id ? `/settings?installation_id=${encodeURIComponent(String(installation_id))}` : "/dashboard")
+    );
     delete req.session.returnTo;
 
     req.session.save((err) => {
