@@ -1,6 +1,6 @@
-import { GoogleGenAI } from "@google/genai";
-import pg from "pg";
-import { cleanJsonText } from "./llm.js";
+import { cleanJsonText, generateContentWithRetry } from "./llm.js";
+import { embedText } from "./embed.js";
+import { query } from "../db/client.js";
 
 export interface ExtractedRule {
   isRule: boolean;
@@ -26,9 +26,6 @@ export async function extractRuleFromComment(
     return { isRule: false };
   }
 
-  const ai = new GoogleGenAI({ apiKey });
-  const modelName = process.env.LLM_MODEL || "gemini-2.5-flash";
-
   const prompt = `You are an expert AI architect identifying reusable engineering standards and team conventions from code review comments.
 
 REVIEW COMMENT:
@@ -49,15 +46,13 @@ INSTRUCTIONS:
 4. Respond with valid JSON ONLY.`;
 
   try {
-    const response = await ai.models.generateContent({
-      model: modelName,
-      contents: prompt,
-      config: {
-        responseMimeType: "application/json",
-      },
-    });
+    const raw =
+      (await generateContentWithRetry({
+        contents: prompt,
+        apiKeyOverride: apiKey,
+        config: { responseMimeType: "application/json" },
+      })) || "{}";
 
-    const raw = response.text || "{}";
     const cleaned = cleanJsonText(raw);
     const parsed = JSON.parse(cleaned);
 
@@ -76,64 +71,35 @@ INSTRUCTIONS:
 }
 
 /**
- * Embeds and stores a learned team rule into pgvector tagged with the repository name.
+ * Embeds and stores a learned team rule into pgvector `rules` table scoped by installation_id.
  */
 export async function saveTeamRule(
-  repoFullName: string,
+  installationId: number | undefined,
   title: string,
   content: string
 ): Promise<boolean> {
-  const apiKey = process.env.LLM_API_KEY;
-  const dbUrl = process.env.DATABASE_URL || "postgres://postgres:postgres@localhost:5433/reviewbot";
-
-  if (!apiKey) {
+  if (!installationId) {
     return false;
   }
 
-  const client = new pg.Client({ connectionString: dbUrl });
-
   try {
-    // 1. Generate 768-d embedding
-    const ai = new GoogleGenAI({ apiKey });
-    const ruleText = `${title}\n${content}`;
-    const embedResponse = await ai.models.embedContent({
-      model: "gemini-embedding-001",
-      contents: ruleText,
-      config: {
-        outputDimensionality: 768,
-      },
-    });
-
-    const embedding = embedResponse.embeddings?.[0]?.values;
+    // 1. Generate 768-d embedding using shared server-side embedder
+    const embedding = await embedText(`${title}\n${content}`);
     if (!embedding || embedding.length === 0) {
       return false;
     }
 
-    // 2. Persist to style_rules table
-    await client.connect();
-
-    const insertSql = `
-      INSERT INTO style_rules (title, content, embedding, repo_full_name)
-      VALUES ($1, $2, $3, $4);
-    `;
-
-    await client.query(insertSql, [
-      title,
-      content,
-      JSON.stringify(embedding),
-      repoFullName.toLowerCase(),
-    ]);
+    // 2. Persist to tenant-scoped rules table
+    await query(
+      `INSERT INTO rules (installation_id, title, content, embedding)
+       VALUES ($1, $2, $3, $4::vector);`,
+      [installationId, title, content, JSON.stringify(embedding)]
+    );
 
     return true;
   } catch (err: any) {
     console.error("[ERROR] Failed to save learned team rule:", err?.message || err);
     return false;
-  } finally {
-    try {
-      await client.end();
-    } catch {
-      // Ignore disconnect error
-    }
   }
 }
 
@@ -144,7 +110,8 @@ export async function learnFromReviewComment(
   repoFullName: string,
   commentBody: string,
   diffHunk?: string,
-  log: LearnerLogger = console
+  log: LearnerLogger = console,
+  installationId?: number
 ): Promise<{ learned: boolean; title?: string }> {
   log.info(`[LEARNER] Inspecting review comment on ${repoFullName} for reusable standards...`);
 
@@ -155,7 +122,7 @@ export async function learnFromReviewComment(
   }
 
   log.info(`[LEARNER] Identified candidate rule: "${extracted.title}"`);
-  const saved = await saveTeamRule(repoFullName, extracted.title, extracted.content);
+  const saved = await saveTeamRule(installationId, extracted.title, extracted.content);
 
   if (saved) {
     log.info(
