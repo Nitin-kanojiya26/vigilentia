@@ -100,6 +100,15 @@ flowchart TD
 - **4-Stage In-Memory Validator (`src/review/validator.ts`):** Verifies (1) Tree-sitter syntax parse, (2) identifier existence, (3) dependent-line consistency, and (4) security re-detection before posting any GitHub ```` ```suggestion ```` block. Failed suggestions fall back to explanation + normal code block.
 - **Full-Repo Dependency Graph (`/dashboard/graph`):** Interactive SVG repo graph built on demand from the Dashboard **"Show Repo Graph"** button.
 
+#### Step-by-Step Fix Checking Flow
+1. **In-Memory Patch:** Swaps the proposed fix (`startLine..endLine`) into the full file in memory (never touching disk or GitHub).
+2. **Check 1 — Syntax Parse (`tree-sitter`):** Parses the patched file; stops immediately if there is any syntax error.
+3. **Check 2 — Identifier Existence:** Confirms every function/variable introduced by the fix exists in imports, local definitions, or built-in JS globals.
+4. **Check 3 — Dependent Lines:** Verifies related lines match (e.g., `$1` SQL placeholders match `.query(sql, [...])` args, and `path.resolve()` has a `.startsWith()` folder check).
+5. **Check 4 — Re-Run Detector:** Re-scans the patched file to confirm the original vulnerability is gone and no new vulnerability was introduced.
+6. **Check 5 — PR Diff Range:** Ensures every line in `startLine..endLine` is inside the PR's changed diff lines.
+7. **Post or Fallback:** If all checks pass, posts a GitHub **1-click `suggestion`** (`start_line`/`line` for multi-line fixes). If any check fails, logs to `failed_fixes` (for future `"do not do this"` prompt examples) and posts an explanation with a normal code block and **no `suggestion` button**.
+
 ---
 
 ## Tech Stack
