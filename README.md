@@ -32,33 +32,34 @@ flowchart TD
 
     subgraph Ingestion ["Ingestion Layer (src/index.ts)"]
         WH -->|"Signed Webhook"| PROBOT["Probot Handler"]
-        PROBOT -->|"1. Instant HTTP 200 OK (under 15ms)"| WH
-        PROBOT -->|"2. Enqueue Review Job"| QUEUE["BullMQ (pr-reviews)"]
+        PROBOT -->|"1. Instant HTTP 200 OK & Set pr-latest-sha"| WH
+        PROBOT -->|"2. Enqueue Review / Comment Job"| QUEUE["BullMQ (pr-reviews / pr-comments)"]
     end
 
     subgraph QueueLayer ["Async Queue & Idempotency (src/queue/)"]
         QUEUE --> REDIS[("Redis Cache & Queue (Port 6380)")]
-        REDIS -->|"SET ... NX EX"| LOCK["Idempotency Lock (Deduplication)"]
+        REDIS -->|"SET ... NX EX + Stale Check"| LOCK["Idempotency Lock & Stale-Job Cancel"]
         REDIS --> WORKER["BullMQ Worker (concurrency: 2)"]
     end
 
-    subgraph ReviewPipeline ["Review & RAG Pipeline (src/review/)"]
-        WORKER --> FETCH["Fetch Changed Files (octokit)"]
-        FETCH --> FILTER["File Filtering (skip lockfiles, binaries, dist)"]
-        FILTER --> NUMBER["Numbered Diff (Line Numbers) & Legal Line Set"]
-        
-        NUMBER --> RAG_EMBED["Embed Diff Summary (gemini-embedding-001)"]
-        RAG_EMBED --> PG[("PostgreSQL 16 + pgvector (Port 5433)")]
-        PG -->|"Cosine Distance Vector Search"| TOP_RULES["Retrieve Top 3 Style Rules"]
-        
-        TOP_RULES --> PROMPT["Ground Prompt (Diff + Style Rules)"]
-        PROMPT --> GEMINI["Google Gemini 2.5 Flash"]
-        GEMINI --> ZOD["Zod Schema Validation & Retry Defense"]
-        ZOD --> DEFENSE["Hallucination Defense (Drop Out-of-Diff Lines)"]
-        DEFENSE --> POST["Post Line-Level Review Comments"]
+    subgraph ReviewPipeline ["Review, Indexing & Validation Pipeline"]
+        WORKER --> FETCH["Fetch Diffs (Incremental on synchronize)"]
+        FETCH --> FILTER["Filter Files & Legal Diff Lines"]
+        FILTER --> INDEX["src/indexer/ (Tree-sitter AST + blob_sha Cache)<br>1-2 Hop Imports (Cap: 10 files / 30k tokens)"]
+
+        FILTER --> RAG_EMBED["Embed Diff Summary (gemini-embedding-001)"]
+        RAG_EMBED --> PG[("PostgreSQL 16 + pgvector<br>rules, file_index, failed_fixes")]
+        PG -->|"Cosine Search (<=>)"| TOP_RULES["Retrieve Top 3 Style Rules"]
+
+        TOP_RULES --> GEMINI["Google Gemini 2.5 Flash"]
+        GEMINI --> TPL["Deterministic Fix Templates (6 categories)<br>or Full-File LLM Fallback + Failed-Fix Examples"]
+        TPL --> VAL["4-Stage In-Memory Validator<br>1. Parse -> 2. Identifiers -> 3. Dep Lines -> 4. Re-detect"]
+        VAL -->|"Valid & in diff"| SUG["Post Validated 1-Click Suggestion"]
+        VAL -->|"Fails check"| EXP["Log to failed_fixes & Post Normal Code Block"]
     end
 
-    POST --> GH_API
+    SUG --> GH_API
+    EXP --> GH_API
 ```
 
 ---
@@ -93,6 +94,12 @@ flowchart TD
 - Multi-stage production `Dockerfile` based on `node:20-alpine` running as non-root user `node`.
 - Declarative [`docker-compose.yml`](docker-compose.yml) orchestrating the bot, `pgvector/pgvector:pg16`, and `redis:7-alpine`.
 
+### 7. On-Demand Tree-sitter Symbol Index & 4-Stage Fix Validation
+- **Blob-SHA-Cached AST Index (`src/indexer/`):** Parses only changed JS/TS files and 1–2 hops of direct imports via `web-tree-sitter` WASM, caching `{ imports, exports, functions, calls }` in PostgreSQL (`file_index`) by Git `blob_sha` without ever storing source code (`INDEX_ENABLED` kill switch supported).
+- **Deterministic Templates + Full-File LLM Fallback:** Uses deterministic fix templates (`src/review/templates.ts`) for `sql-injection`, `command-injection`, `xss`, `path-traversal`, `hardcoded-secret`, and `weak-crypto` (including missing imports/helpers and dependent lines), falling back to full-file LLM fixes with negative examples from `failed_fixes`.
+- **4-Stage In-Memory Validator (`src/review/validator.ts`):** Verifies (1) Tree-sitter syntax parse, (2) identifier existence, (3) dependent-line consistency, and (4) security re-detection before posting any GitHub ```` ```suggestion ```` block. Failed suggestions fall back to explanation + normal code block.
+- **Full-Repo Dependency Graph (`/dashboard/graph`):** Interactive SVG repo graph built on demand from the Dashboard **"Show Repo Graph"** button.
+
 ---
 
 ## Tech Stack
@@ -101,15 +108,15 @@ flowchart TD
 |---|---|---|
 | **Runtime** | Node.js 20+ (TypeScript) | Strict null checks, modern ES modules |
 | **GitHub App Framework** | Probot v14 / Octokit | Webhook signature verification, JWT token exchange |
-| **Diff Engine** | `parse-diff` | Unified diff parsing, hunk extraction |
-| **Generative LLM** | Google Gemini 2.5 Flash | High-speed, structured JSON code review |
+| **AST & Diff Engine** | `web-tree-sitter` (WASM), `parse-diff` | JS/TS symbol indexing, 4-stage patch validation, diff parsing |
+| **Generative LLM** | Google Gemini 2.5 Flash | High-speed, structured JSON code review & full-file fixes |
 | **Embedding Model** | `gemini-embedding-001` | 768-dimensional semantic code vectorization |
-| **Vector Database** | PostgreSQL 16 + `pgvector` | In-database cosine similarity search (`<=>`) |
-| **Queue & Cache** | BullMQ + Redis | Background job processing and atomic distributed locks |
+| **Vector Database** | PostgreSQL 16 + `pgvector` | Cosine similarity search (`<=>`), `file_index`, `failed_fixes`, sessions |
+| **Queue & Cache** | BullMQ + Redis | Background review/comment queues, atomic locks, stale-job cancellation |
 | **Schema Validation** | Zod | Runtime validation for LLM outputs |
-| **Web UI & Multi-Tenancy** | Express 5, EJS, Chart.js | Minimalist black dashboard, BYOK settings, multi-tenant isolation |
+| **Web UI & Multi-Tenancy** | Express 5, EJS, Chart.js | Minimal `#0A0A0B`/`#C8B6FF` dashboard, repo graph, BYOK settings |
 | **Data Protection** | AES-256-GCM (node:crypto) | Encryption of tenant Gemini keys with unique 96-bit IVs |
-| **Unit Testing** | Vitest | Comprehensive suite (126 passing tests across 19 suites) |
+| **Unit Testing** | Vitest | Comprehensive suite (149 passing tests across 23 suites) |
 | **Containerization** | Docker & Docker Compose | Multi-stage image build and service orchestration |
 
 ---
@@ -118,9 +125,11 @@ flowchart TD
 
 ```
 vigilentia/
+├── benchmark/                # 12-file security benchmark (6 vuln / 6 safe) + labels.json + run.js
 ├── db/
 │   └── migrations/
-│       └── 001_initial_schema.sql  # Multi-tenant PostgreSQL schema with pgvector
+│       ├── 001_initial_schema.sql              # Multi-tenant PostgreSQL schema with pgvector
+│       └── 002_symbol_index_and_fix_learning.sql # file_index & failed_fixes tables
 ├── docs/
 │   └── style-guide.md        # Default style guide rules enforced by the bot
 ├── evals/
@@ -128,32 +137,39 @@ vigilentia/
 │   └── eval-rag.js           # RAG evaluation script measuring Hit Rate @ 3
 ├── public/
 │   └── css/
-│       └── style.css         # Minimalist black design system & Inter typography
+│       └── style.css         # Minimalist #0A0A0B / #C8B6FF design system & Inter typography
 ├── src/
-│   ├── dashboard/            # 4-panel analytics: volume, top rules, outcome ratios
+│   ├── dashboard/            # Analytics, validation stats, & /dashboard/graph route
 │   │   ├── routes.ts
 │   │   └── service.ts
 │   ├── db/
 │   │   ├── client.ts         # PostgreSQL pg pool & query helper
 │   │   └── migrate.ts        # Atomic schema migration runner
+│   ├── indexer/              # On-demand Tree-sitter WASM indexer & blob-SHA cache
+│   │   ├── context.ts        # Git Trees lookup, 1-2 hop imports, full-repo graph builder
+│   │   ├── parser.ts         # JS/TS AST symbol & call extractor
+│   │   └── store.ts          # Tenant-scoped file_index PostgreSQL cache
 │   ├── installations/        # Multi-tenant installation & rule sync service
 │   │   └── service.ts
 │   ├── queue/                # Asynchronous queue & worker pipeline
 │   │   ├── delivery.ts       # Webhook delivery deduplication
 │   │   ├── idempotency.ts    # Redis distributed atomic locks
-│   │   ├── reviewQueue.ts    # BullMQ queue configuration
-│   │   └── worker.ts         # BullMQ background review worker
-│   ├── review/               # AI review engine & pgvector RAG
+│   │   ├── reviewQueue.ts    # BullMQ review & comment queue configuration
+│   │   └── worker.ts         # Background workers with stale-job cancellation
+│   ├── review/               # AI review engine, RAG, templates, & 4-stage validation
 │   │   ├── diff.ts           # Numbered diffs & legal line number calculations
 │   │   ├── embed.ts          # 768-D code embedding via gemini-embedding-001
-│   │   ├── filters.ts        # File filtering & smart outdated comment deduplication
-│   │   ├── github.ts         # Octokit review comment posting wrapper
-│   │   ├── learner.ts        # Feedback learning from thread resolutions
-│   │   ├── llm.ts            # Gemini 2.5 client, Zod schemas, auto-retry
+│   │   ├── failedFixes.ts    # Failed-fix logging & negative prompt examples
+│   │   ├── filters.ts        # File filtering & bot-only comment deduplication
+│   │   ├── learner.ts        # Feedback learning from review comments
+│   │   ├── llm.ts            # Gemini 2.5 client, Zod schemas, full-file fix, auto-retry
 │   │   ├── outcomes.ts       # Fixed vs ignored resolution tracking
 │   │   ├── persistence.ts    # Review & comment audit persistence
 │   │   ├── rag.ts            # pgvector semantic rule retriever
-│   │   └── reviewPR.ts       # Main review orchestrator
+│   │   ├── reply.ts          # Interactive PR Q&A & /fix auto-commit handler
+│   │   ├── reviewPR.ts       # Main review orchestrator & GitHub Check Runs
+│   │   ├── templates.ts      # Deterministic security fix templates (6 categories)
+│   │   └── validator.ts      # 4-stage in-memory patch validator & rule detector
 │   ├── security/             # AES-256-GCM BYOK encryption & decryption
 │   │   └── crypto.ts
 │   ├── settings/             # BYOK key management & custom style guide editor
