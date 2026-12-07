@@ -1,0 +1,205 @@
+<%- include('partials/header') %>
+
+<main class="container page-content">
+  <div class="page-header">
+    <div class="page-header-text">
+      <h1>Repository Symbol Graph</h1>
+      <p class="subtitle">Full-repository JS/TS import &amp; symbol map (cached by Git blob SHA).</p>
+    </div>
+    <div style="display: flex; gap: 10px; align-items: center; flex-wrap: wrap;">
+      <% if (repos && repos.length > 0) { %>
+        <div class="installation-selector">
+          <label for="repo-select" class="sr-only">Repository:</label>
+          <select id="repo-select" onchange="window.location.href='/dashboard/graph?repo=' + encodeURIComponent(this.value) + '<%= selectedInstallationId ? '&installation_id=' + selectedInstallationId : '' %>'">
+            <% repos.forEach(function(r) { %>
+              <option value="<%= r.repo %>" <%= r.repo === selectedRepo ? 'selected' : '' %>>
+                <%= r.repo %>
+              </option>
+            <% }); %>
+          </select>
+        </div>
+      <% } %>
+      <a href="/dashboard<%= selectedInstallationId ? '?installation_id=' + selectedInstallationId : '' %>" class="btn btn-secondary btn-sm">&larr; Dashboard</a>
+    </div>
+  </div>
+
+  <% if (error) { %>
+    <div class="alert alert-error">
+      <span><%= error %></span>
+    </div>
+  <% } %>
+
+  <% if (!graph || graph.nodes.length === 0) { %>
+    <div class="card" style="text-align: center; padding: 48px 20px;">
+      <h2>No JS/TS Files Found</h2>
+      <p style="color: var(--text-muted); margin-top: 6px;">
+        Open a Pull Request on a repository with JavaScript or TypeScript files to view its dependency graph.
+      </p>
+    </div>
+  <% } else { %>
+    <div class="card">
+      <div class="card-header">
+        <div style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap;">
+          <h2><%= graph.repo %></h2>
+          <span class="badge badge-secondary">
+            <%= graph.nodes.length %> files &middot; <%= graph.edges.length %> edges
+          </span>
+          <span class="badge badge-secondary">
+            Cache hits: <%= graph.cacheHits %> &middot; Fetched: <%= graph.blobsFetched %>
+          </span>
+          <% if (graph.truncated) { %>
+            <span class="badge badge-warning">Capped at 150 files</span>
+          <% } %>
+        </div>
+        <input
+          type="text"
+          id="graphFilterInput"
+          class="form-control"
+          placeholder="Filter files..."
+          style="max-width: 220px; height: 32px; font-size: 12px;"
+        >
+      </div>
+
+      <div class="card-body">
+        <svg id="fullRepoGraphSvg" class="symbol-graph-svg" style="height: 520px;" viewBox="0 0 960 520" role="img" aria-label="Full repository dependency graph"></svg>
+        <div id="fullGraphInspector" class="symbol-inspector" style="margin-top: 12px;">
+          <div class="symbol-inspector-title">Select a file node</div>
+          <div class="symbol-inspector-meta">Click any file node to highlight its imports/dependents and inspect functions &amp; exports. Solid lavender = static import; dashed = dynamic/uncertain.</div>
+        </div>
+      </div>
+    </div>
+  <% } %>
+</main>
+
+<script>
+  document.addEventListener("DOMContentLoaded", function () {
+    const svg = document.getElementById("fullRepoGraphSvg");
+    const inspector = document.getElementById("fullGraphInspector");
+    const filterInput = document.getElementById("graphFilterInput");
+    const graphData = <%- JSON.stringify(graph || { nodes: [], edges: [] }).replace(/</g, '\\u003c') %>;
+
+    if (!svg || !graphData.nodes || graphData.nodes.length === 0) return;
+
+    const svgNS = "http://www.w3.org/2000/svg";
+    const W = 960;
+    const H = 520;
+    const cx = W / 2;
+    const cy = H / 2;
+
+    function render(filterText) {
+      svg.innerHTML = "";
+      const q = (filterText || "").toLowerCase().trim();
+      const visibleNodes = q
+        ? graphData.nodes.filter((n) => n.id.toLowerCase().includes(q))
+        : graphData.nodes;
+      const visibleSet = new Set(visibleNodes.map((n) => n.id));
+      const visibleEdges = (graphData.edges || []).filter(
+        (e) => visibleSet.has(e.from) && visibleSet.has(e.to)
+      );
+
+      const coords = new Map();
+      const nCount = visibleNodes.length;
+      if (nCount === 1) {
+        coords.set(visibleNodes[0].id, { x: cx, y: cy });
+      } else {
+        // Multi-ring radial layout for clean readability on larger repos
+        const innerCap = Math.min(nCount, 12);
+        visibleNodes.forEach((n, idx) => {
+          const ring = idx < innerCap ? 0 : 1;
+          const ringCount = ring === 0 ? innerCap : nCount - innerCap;
+          const ringIdx = ring === 0 ? idx : idx - innerCap;
+          const rx = ring === 0 ? Math.min(250, 90 + ringCount * 12) : 410;
+          const ry = ring === 0 ? Math.min(130, 60 + ringCount * 7) : 215;
+          const angle = (ringIdx / ringCount) * Math.PI * 2 - Math.PI / 2;
+          coords.set(n.id, {
+            x: cx + Math.cos(angle) * rx,
+            y: cy + Math.sin(angle) * ry,
+          });
+        });
+      }
+
+      const edgeEls = [];
+      visibleEdges.forEach((e) => {
+        const from = coords.get(e.from);
+        const to = coords.get(e.to);
+        if (!from || !to) return;
+        const line = document.createElementNS(svgNS, "line");
+        line.setAttribute("x1", String(from.x));
+        line.setAttribute("y1", String(from.y));
+        line.setAttribute("x2", String(to.x));
+        line.setAttribute("y2", String(to.y));
+        line.setAttribute("stroke", e.uncertain ? "#5C5C66" : "#C8B6FF");
+        line.setAttribute("stroke-opacity", e.uncertain ? "0.45" : "0.35");
+        line.setAttribute("stroke-width", "1.4");
+        if (e.uncertain) line.setAttribute("stroke-dasharray", "4 4");
+        svg.appendChild(line);
+        edgeEls.push({ line, from: e.from, to: e.to, uncertain: e.uncertain });
+      });
+
+      const nodeGroups = [];
+      visibleNodes.forEach((n) => {
+        const pos = coords.get(n.id);
+        const g = document.createElementNS(svgNS, "g");
+        g.style.cursor = "pointer";
+
+        const rect = document.createElementNS(svgNS, "rect");
+        const label = n.label.length > 20 ? n.label.slice(0, 18) + "…" : n.label;
+        const boxW = Math.max(88, label.length * 6.8 + 18);
+        rect.setAttribute("x", String(pos.x - boxW / 2));
+        rect.setAttribute("y", String(pos.y - 13));
+        rect.setAttribute("width", String(boxW));
+        rect.setAttribute("height", "26");
+        rect.setAttribute("rx", "6");
+        rect.setAttribute("fill", "#18181B");
+        rect.setAttribute("stroke", "#222226");
+        rect.setAttribute("stroke-width", "1");
+
+        const text = document.createElementNS(svgNS, "text");
+        text.setAttribute("x", String(pos.x));
+        text.setAttribute("y", String(pos.y + 4));
+        text.setAttribute("text-anchor", "middle");
+        text.setAttribute("fill", "#F4F4F5");
+        text.setAttribute("font-size", "11");
+        text.setAttribute("font-family", "ui-monospace, monospace");
+        text.textContent = label;
+
+        g.appendChild(rect);
+        g.appendChild(text);
+
+        g.addEventListener("click", () => {
+          nodeGroups.forEach((ng) => ng.rect.setAttribute("stroke", "#222226"));
+          rect.setAttribute("stroke", "#C8B6FF");
+          edgeEls.forEach((el) => {
+            const connected = el.from === n.id || el.to === n.id;
+            el.line.setAttribute("stroke-opacity", connected ? "0.95" : "0.12");
+            el.line.setAttribute("stroke-width", connected ? "2.2" : "1");
+          });
+
+          if (inspector) {
+            inspector.innerHTML = "";
+            const titleEl = document.createElement("div");
+            titleEl.className = "symbol-inspector-title";
+            titleEl.textContent = n.id;
+            const metaEl = document.createElement("div");
+            metaEl.className = "symbol-inspector-meta";
+            const fns = n.functions.length ? n.functions.join(", ") : "none";
+            const exps = n.exports.length ? n.exports.join(", ") : "none";
+            metaEl.textContent = `Functions: ${fns} • Exports: ${exps} • Imports: ${n.importsCount} • Calls: ${n.callsCount}`;
+            inspector.appendChild(titleEl);
+            inspector.appendChild(metaEl);
+          }
+        });
+
+        nodeGroups.push({ rect });
+        svg.appendChild(g);
+      });
+    }
+
+    render("");
+    if (filterInput) {
+      filterInput.addEventListener("input", () => render(filterInput.value));
+    }
+  });
+</script>
+
+<%- include('partials/footer') %>

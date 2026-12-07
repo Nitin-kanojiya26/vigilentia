@@ -1,4 +1,6 @@
 import { query } from "../db/client.js";
+import { resolveImportPath } from "../indexer/context.js";
+import type { FileSymbolIndex } from "../indexer/parser.js";
 
 export interface CommentPerWeek {
   week: string;
@@ -31,11 +33,37 @@ export interface RecentReview {
   created_at: Date;
 }
 
+export interface SymbolGraphNode {
+  id: string;
+  label: string;
+  functions: string[];
+  exports: string[];
+  importsCount: number;
+  callsCount: number;
+}
+
+export interface SymbolGraphEdge {
+  from: string;
+  to: string;
+  uncertain?: boolean;
+}
+
+export interface FailedFixStat {
+  category: string;
+  failing_check: string;
+  count: number;
+}
+
 export interface DashboardData {
   commentsPerWeek: CommentPerWeek[];
   topRules: TopRule[];
   outcomeRates: OutcomeRates;
   recentReviews: RecentReview[];
+  symbolGraph?: {
+    nodes: SymbolGraphNode[];
+    edges: SymbolGraphEdge[];
+  };
+  failedFixes?: FailedFixStat[];
   hasData: boolean;
 }
 
@@ -57,6 +85,8 @@ export async function getDashboardData(installationIds: number[]): Promise<Dashb
         ignored_pct: null,
       },
       recentReviews: [],
+      symbolGraph: { nodes: [], edges: [] },
+      failedFixes: [],
       hasData: false,
     };
   }
@@ -132,13 +162,42 @@ export async function getDashboardData(installationIds: number[]): Promise<Dashb
     [installationIds]
   );
 
-  const [commentsPerWeekRes, topRulesRes, outcomeRatesRes, recentReviewsRes] =
-    await Promise.all([
-      commentsPerWeekPromise,
-      topRulesPromise,
-      outcomeRatesPromise,
-      recentReviewsPromise,
-    ]);
+  // 5. On-demand Symbol Graph from file_index (no source code stored)
+  const fileIndexPromise = query(
+    `SELECT path, symbols
+     FROM file_index
+     WHERE installation_id = ANY($1::bigint[])
+     ORDER BY updated_at DESC
+     LIMIT 30;`,
+    [installationIds]
+  ).catch(() => ({ rows: [] }));
+
+  // 6. Failed fix validation breakdown
+  const failedFixesPromise = query(
+    `SELECT category, failing_check, COUNT(*)::int AS count
+     FROM failed_fixes
+     WHERE installation_id = ANY($1::bigint[])
+     GROUP BY category, failing_check
+     ORDER BY count DESC
+     LIMIT 10;`,
+    [installationIds]
+  ).catch(() => ({ rows: [] }));
+
+  const [
+    commentsPerWeekRes,
+    topRulesRes,
+    outcomeRatesRes,
+    recentReviewsRes,
+    fileIndexRes,
+    failedFixesRes,
+  ] = await Promise.all([
+    commentsPerWeekPromise,
+    topRulesPromise,
+    outcomeRatesPromise,
+    recentReviewsPromise,
+    fileIndexPromise,
+    failedFixesPromise,
+  ]);
 
   const commentsPerWeek: CommentPerWeek[] = commentsPerWeekRes.rows.map((r) => ({
     week: r.week,
@@ -178,6 +237,40 @@ export async function getDashboardData(installationIds: number[]): Promise<Dashb
     created_at: r.created_at,
   }));
 
+  // Compute symbol graph nodes & edges on demand from cached JSONB metadata
+  const indexRows = fileIndexRes?.rows || [];
+  const knownPaths = new Set<string>(indexRows.map((r: any) => String(r.path)));
+  const nodes: SymbolGraphNode[] = [];
+  const edges: SymbolGraphEdge[] = [];
+
+  for (const row of indexRows) {
+    const filePath = String(row.path);
+    const syms: FileSymbolIndex =
+      typeof row.symbols === "string" ? JSON.parse(row.symbols) : row.symbols || {};
+
+    nodes.push({
+      id: filePath,
+      label: filePath.split("/").pop() || filePath,
+      functions: (syms.functions || []).map((f) => f.name),
+      exports: (syms.exports || []).map((e) => e.name),
+      importsCount: (syms.imports || []).length,
+      callsCount: (syms.calls || []).length,
+    });
+
+    for (const imp of syms.imports || []) {
+      const target = resolveImportPath(filePath, imp.source, knownPaths);
+      if (target) {
+        edges.push({ from: filePath, to: target, uncertain: Boolean(imp.uncertain) });
+      }
+    }
+  }
+
+  const failedFixes: FailedFixStat[] = (failedFixesRes?.rows || []).map((r: any) => ({
+    category: r.category,
+    failing_check: r.failing_check,
+    count: Number(r.count) || 0,
+  }));
+
   const hasData =
     commentsPerWeek.length > 0 ||
     topRules.length > 0 ||
@@ -189,6 +282,8 @@ export async function getDashboardData(installationIds: number[]): Promise<Dashb
     topRules,
     outcomeRates,
     recentReviews,
+    symbolGraph: { nodes, edges },
+    failedFixes,
     hasData,
   };
 }

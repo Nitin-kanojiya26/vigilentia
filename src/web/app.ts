@@ -12,6 +12,7 @@ import { dashboardRouter } from "../dashboard/routes.js";
 
 export function createWebApp(probotApp?: Probot): Express {
   const app = express();
+  app.locals.probotApp = probotApp || null;
 
   // Trust first proxy hop (Render, Cloudflare, AWS ALB) for secure cookies and https protocol detection
   app.set("trust proxy", 1);

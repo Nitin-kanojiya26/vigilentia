@@ -121,8 +121,8 @@ describe("Four-Panel Analytics Dashboard", () => {
       expect(data.recentReviews[0].repo).toBe("org/repo-a");
       expect(data.recentReviews[0].status).toBe("completed");
 
-      // Verify all 4 queries enforced multi-tenant installation scoping
-      expect(executedQueries).toHaveLength(4);
+      // Verify all 6 queries (4 panels + symbol graph + failed fixes) enforced multi-tenant installation scoping
+      expect(executedQueries).toHaveLength(6);
       for (const params of queryParams) {
         expect(params[0]).toEqual([100, 200]);
       }

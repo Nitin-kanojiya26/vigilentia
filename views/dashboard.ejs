@@ -6,19 +6,24 @@
       <h1>Code Review Analytics</h1>
       <p class="subtitle">Review metrics, style violations, and resolution rates.</p>
     </div>
-    <% if (installations && installations.length > 0) { %>
-      <div class="installation-selector">
-        <label for="dashboard-inst-select" class="sr-only">Account:</label>
-        <select id="dashboard-inst-select" onchange="window.location.href='/dashboard' + (this.value ? '?installation_id=' + this.value : '')">
-          <option value="" <%= !selectedInstallationId ? 'selected' : '' %>>All Accounts</option>
-          <% installations.forEach(function(inst) { %>
-            <option value="<%= inst.installation_id %>" <%= inst.installation_id == selectedInstallationId ? 'selected' : '' %>>
-              <%= inst.account_login %> (#<%= inst.installation_id %>)
-            </option>
-          <% }); %>
-        </select>
-      </div>
-    <% } %>
+    <div style="display: flex; gap: 10px; align-items: center; flex-wrap: wrap;">
+      <a href="/dashboard/graph<%= selectedInstallationId ? '?installation_id=' + selectedInstallationId : '' %>" class="btn btn-secondary btn-sm">
+        Show Repo Graph
+      </a>
+      <% if (installations && installations.length > 0) { %>
+        <div class="installation-selector">
+          <label for="dashboard-inst-select" class="sr-only">Account:</label>
+          <select id="dashboard-inst-select" onchange="window.location.href='/dashboard' + (this.value ? '?installation_id=' + this.value : '')">
+            <option value="" <%= !selectedInstallationId ? 'selected' : '' %>>All Accounts</option>
+            <% installations.forEach(function(inst) { %>
+              <option value="<%= inst.installation_id %>" <%= inst.installation_id == selectedInstallationId ? 'selected' : '' %>>
+                <%= inst.account_login %> (#<%= inst.installation_id %>)
+              </option>
+            <% }); %>
+          </select>
+        </div>
+      <% } %>
+    </div>
   </div>
 
   <% if (error) { %>
@@ -185,7 +190,65 @@
       </div>
     </div>
 
-    <!-- Panel 4: Recent 20 Reviews Audit Table -->
+    <!-- Panel 4: Symbol Graph & 4-Stage Fix Validation -->
+    <div class="graph-validation-grid">
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h2>Indexed Symbol Graph</h2>
+            <p class="card-subtitle">On-demand JS/TS import graph (cached by Git blob SHA)</p>
+          </div>
+          <span class="badge badge-secondary">
+            <%= (data.symbolGraph && data.symbolGraph.nodes.length) || 0 %> files &middot; <%= (data.symbolGraph && data.symbolGraph.edges.length) || 0 %> edges
+          </span>
+        </div>
+        <div class="card-body">
+          <% if (data.symbolGraph && data.symbolGraph.nodes.length > 0) { %>
+            <div class="symbol-graph-wrap">
+              <svg id="symbolGraphSvg" class="symbol-graph-svg" viewBox="0 0 640 260" role="img" aria-label="Repository import graph"></svg>
+              <div id="symbolNodeInspector" class="symbol-inspector">
+                <div class="symbol-inspector-title">Select a file node</div>
+                <div class="symbol-inspector-meta">Click any node to inspect its functions, exports, and calls.</div>
+              </div>
+            </div>
+          <% } else { %>
+            <div class="chart-empty-state">
+              <p>No JS/TS files indexed yet. Open or update a pull request to build the symbol graph.</p>
+            </div>
+          <% } %>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h2>Fix Validation Guard</h2>
+            <p class="card-subtitle">Rejected suggestions blocked before posting</p>
+          </div>
+        </div>
+        <div class="card-body">
+          <% if (data.failedFixes && data.failedFixes.length > 0) { %>
+            <ul class="validation-list">
+              <% data.failedFixes.forEach(function(ff) { %>
+                <li class="validation-item">
+                  <div>
+                    <span class="validation-cat"><%= ff.category %></span>
+                    <span class="validation-check">failed <%= ff.failing_check %></span>
+                  </div>
+                  <span class="badge badge-danger"><%= ff.count %></span>
+                </li>
+              <% }); %>
+            </ul>
+          <% } else { %>
+            <div class="chart-empty-state">
+              <p>0 rejected suggestions logged. All validated fixes passed cleanly.</p>
+            </div>
+          <% } %>
+        </div>
+      </div>
+    </div>
+
+    <!-- Panel 5: Recent 20 Reviews Audit Table -->
     <div class="card" style="margin-top: 16px;">
       <div class="card-header">
         <div>
@@ -257,7 +320,7 @@
 <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
 <script>
   document.addEventListener("DOMContentLoaded", function () {
-    const rawData = <%- JSON.stringify(data) %>;
+    const rawData = <%- JSON.stringify(data).replace(/</g, '\\u003c') %>;
 
     Chart.defaults.font.family = "'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
     Chart.defaults.color = "#8A8A93";
@@ -470,6 +533,105 @@
             }
           }
         }
+      });
+    }
+
+    // 4. Interactive Symbol & Import Graph (SVG, Monochrome + #C8B6FF Accent)
+    const graphSvg = document.getElementById("symbolGraphSvg");
+    const inspector = document.getElementById("symbolNodeInspector");
+    const graphData = rawData.symbolGraph || { nodes: [], edges: [] };
+
+    if (graphSvg && graphData.nodes && graphData.nodes.length > 0) {
+      const nodes = graphData.nodes;
+      const edges = graphData.edges || [];
+      const svgNS = "http://www.w3.org/2000/svg";
+      const W = 640;
+      const H = 260;
+      const cx = W / 2;
+      const cy = H / 2;
+      const rx = Math.min(230, 110 + nodes.length * 10);
+      const ry = 85;
+
+      const coords = new Map();
+      nodes.forEach((n, idx) => {
+        if (nodes.length === 1) {
+          coords.set(n.id, { x: cx, y: cy });
+        } else {
+          const angle = (idx / nodes.length) * Math.PI * 2 - Math.PI / 2;
+          coords.set(n.id, {
+            x: cx + Math.cos(angle) * rx,
+            y: cy + Math.sin(angle) * ry,
+          });
+        }
+      });
+
+      edges.forEach((e) => {
+        const from = coords.get(e.from);
+        const to = coords.get(e.to);
+        if (!from || !to) return;
+        const line = document.createElementNS(svgNS, "line");
+        line.setAttribute("x1", String(from.x));
+        line.setAttribute("y1", String(from.y));
+        line.setAttribute("x2", String(to.x));
+        line.setAttribute("y2", String(to.y));
+        line.setAttribute("stroke", e.uncertain ? "#5C5C66" : "#C8B6FF");
+        line.setAttribute("stroke-opacity", e.uncertain ? "0.6" : "0.45");
+        line.setAttribute("stroke-width", "1.5");
+        if (e.uncertain) line.setAttribute("stroke-dasharray", "4 4");
+        graphSvg.appendChild(line);
+      });
+
+      const nodeGroups = [];
+      nodes.forEach((n) => {
+        const pos = coords.get(n.id);
+        const g = document.createElementNS(svgNS, "g");
+        g.setAttribute("class", "graph-node");
+        g.style.cursor = "pointer";
+
+        const rect = document.createElementNS(svgNS, "rect");
+        const label = n.label.length > 18 ? n.label.slice(0, 16) + "…" : n.label;
+        const boxW = Math.max(88, label.length * 7 + 20);
+        rect.setAttribute("x", String(pos.x - boxW / 2));
+        rect.setAttribute("y", String(pos.y - 14));
+        rect.setAttribute("width", String(boxW));
+        rect.setAttribute("height", "28");
+        rect.setAttribute("rx", "6");
+        rect.setAttribute("fill", "#18181B");
+        rect.setAttribute("stroke", "#222226");
+        rect.setAttribute("stroke-width", "1");
+
+        const text = document.createElementNS(svgNS, "text");
+        text.setAttribute("x", String(pos.x));
+        text.setAttribute("y", String(pos.y + 4));
+        text.setAttribute("text-anchor", "middle");
+        text.setAttribute("fill", "#F4F4F5");
+        text.setAttribute("font-size", "11");
+        text.setAttribute("font-family", "ui-monospace, monospace");
+        text.textContent = label;
+
+        g.appendChild(rect);
+        g.appendChild(text);
+
+        g.addEventListener("click", () => {
+          nodeGroups.forEach((ng) => ng.rect.setAttribute("stroke", "#222226"));
+          rect.setAttribute("stroke", "#C8B6FF");
+          if (inspector) {
+            const fns = n.functions.length ? n.functions.join(", ") : "none";
+            const exps = n.exports.length ? n.exports.join(", ") : "none";
+            inspector.innerHTML = "";
+            const titleEl = document.createElement("div");
+            titleEl.className = "symbol-inspector-title";
+            titleEl.textContent = n.id;
+            const metaEl = document.createElement("div");
+            metaEl.className = "symbol-inspector-meta";
+            metaEl.textContent = `Functions: ${fns} • Exports: ${exps} • Imports: ${n.importsCount} • Calls: ${n.callsCount}`;
+            inspector.appendChild(titleEl);
+            inspector.appendChild(metaEl);
+          }
+        });
+
+        nodeGroups.push({ rect });
+        graphSvg.appendChild(g);
       });
     }
   });
