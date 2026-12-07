@@ -1,8 +1,10 @@
 import { Worker, Job } from "bullmq";
 import Redis from "ioredis";
 import { Probot } from "probot";
-import { ReviewJobData, QUEUE_NAME } from "./reviewQueue.js";
+import { ReviewJobData, CommentJobData, QUEUE_NAME, COMMENT_QUEUE_NAME } from "./reviewQueue.js";
 import { reviewPullRequest } from "../review/reviewPR.js";
+import { replyToReviewQuestion } from "../review/reply.js";
+import { learnFromReviewComment } from "../review/learner.js";
 import { acquireReviewLock } from "./idempotency.js";
 import {
   isCommitAlreadyReviewed,
@@ -157,6 +159,81 @@ export function createReviewWorker(app: Probot): Worker<ReviewJobData> {
 
   worker.on("failed", (job, err) => {
     app.log.error(`[ERROR] Job ${job?.id} failed with error: ${err.message}`);
+  });
+
+  return worker;
+}
+
+/**
+ * Creates and starts a BullMQ Worker to process PR review comment replies (/fix, Q&A)
+ * and rule learning asynchronously without blocking GitHub's 10s webhook timeout.
+ */
+export function createCommentWorker(app: Probot): Worker<CommentJobData> {
+  const redisUrl = process.env.REDIS_URL || "redis://localhost:6380";
+  const workerConnection = new Redis(redisUrl, {
+    maxRetriesPerRequest: null,
+  });
+
+  workerConnection.on("error", (err: any) => {
+    if (process.env.NODE_ENV !== "test") {
+      app.log.warn(`[WARN] [CommentWorker] Redis connection error: ${err?.message || err}`);
+    }
+  });
+
+  const worker = new Worker<CommentJobData>(
+    COMMENT_QUEUE_NAME,
+    async (job: Job<CommentJobData>) => {
+      const {
+        owner,
+        repo,
+        pullNumber,
+        commentId,
+        inReplyToId,
+        commentBody,
+        diffHunk,
+        path,
+        installationId,
+      } = job.data;
+
+      const octokit = installationId ? await app.auth(installationId) : await app.auth();
+      const apiKey = installationId
+        ? await getDecryptedInstallationKey(installationId).catch(() => null)
+        : null;
+
+      if (inReplyToId) {
+        await replyToReviewQuestion(
+          octokit,
+          {
+            owner,
+            repo,
+            pullNumber,
+            commentId,
+            inReplyToId,
+            commentBody,
+            diffHunk,
+            path,
+          },
+          app.log,
+          apiKey || undefined
+        );
+      }
+
+      await learnFromReviewComment(
+        `${owner}/${repo}`,
+        commentBody,
+        diffHunk,
+        app.log,
+        installationId
+      );
+    },
+    {
+      connection: workerConnection,
+      concurrency: 3,
+    }
+  );
+
+  worker.on("failed", (job, err) => {
+    app.log.error(`[ERROR] Comment job ${job?.id} failed: ${err.message}`);
   });
 
   return worker;

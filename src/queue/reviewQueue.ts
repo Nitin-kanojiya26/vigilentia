@@ -10,6 +10,18 @@ export interface ReviewJobData {
   installationId?: number;
 }
 
+export interface CommentJobData {
+  owner: string;
+  repo: string;
+  pullNumber: number;
+  commentId: number;
+  inReplyToId?: number | null;
+  commentBody: string;
+  diffHunk?: string;
+  path?: string;
+  installationId?: number;
+}
+
 const redisUrl = process.env.REDIS_URL || "redis://localhost:6380";
 
 // Redis connection instance required by BullMQ
@@ -25,6 +37,7 @@ redisConnection.on("error", (err: any) => {
 });
 
 export const QUEUE_NAME = "pr-reviews";
+export const COMMENT_QUEUE_NAME = "pr-comments";
 
 export const reviewQueue = new Queue<ReviewJobData>(QUEUE_NAME, {
   connection: redisConnection,
@@ -33,6 +46,19 @@ export const reviewQueue = new Queue<ReviewJobData>(QUEUE_NAME, {
     backoff: {
       type: "exponential",
       delay: 5000,
+    },
+    removeOnComplete: true,
+    removeOnFail: false,
+  },
+});
+
+export const commentQueue = new Queue<CommentJobData>(COMMENT_QUEUE_NAME, {
+  connection: redisConnection,
+  defaultJobOptions: {
+    attempts: 3,
+    backoff: {
+      type: "exponential",
+      delay: 3000,
     },
     removeOnComplete: true,
     removeOnFail: false,

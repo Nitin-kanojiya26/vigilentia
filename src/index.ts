@@ -2,12 +2,10 @@ import "./env.js";
 import http from "node:http";
 import type { Express } from "express";
 import { Probot } from "probot";
-import { reviewQueue } from "./queue/reviewQueue.js";
-import { createReviewWorker } from "./queue/worker.js";
+import { reviewQueue, commentQueue } from "./queue/reviewQueue.js";
+import { createReviewWorker, createCommentWorker } from "./queue/worker.js";
 import { buildBullJobId } from "./queue/idempotency.js";
-import { learnFromReviewComment } from "./review/learner.js";
-import { replyToReviewQuestion } from "./review/reply.js";
-import { getDecryptedInstallationKey } from "./settings/service.js";
+import { pool } from "./db/client.js";
 import { createWebApp } from "./web/app.js";
 import {
   handleInstallationCreated,
@@ -99,9 +97,30 @@ const gitPrApp = (app: Probot, options?: AppOptions) => {
     });
   }
 
-  // 2. Start the background review worker and clean old deliveries
-  createReviewWorker(app);
+  // 2. Start background workers (PR reviews + async comment replies/learning) and clean old deliveries
+  const reviewWorker = createReviewWorker(app);
+  const commentWorker = createCommentWorker(app);
   cleanOldWebhookDeliveries().catch(() => null);
+
+  let shuttingDown = false;
+  const gracefulShutdown = async (signal: string) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    app.log.info(`[SHUTDOWN] Received ${signal}. Closing workers, queues, and DB pool...`);
+    await Promise.allSettled([
+      reviewWorker.close(),
+      commentWorker.close(),
+      reviewQueue.close(),
+      commentQueue.close(),
+      pool.end(),
+    ]);
+    process.exit(0);
+  };
+
+  if (process.env.NODE_ENV !== "test") {
+    process.once("SIGTERM", () => void gracefulShutdown("SIGTERM"));
+    process.once("SIGINT", () => void gracefulShutdown("SIGINT"));
+  }
 
   app.on(
     ["pull_request.opened", "pull_request.synchronize", "pull_request.reopened"],
@@ -162,7 +181,7 @@ const gitPrApp = (app: Probot, options?: AppOptions) => {
     }
   );
 
-  // 3. Interactive PR Q&A + Shadowing Engine: Reply to questions in bot threads & learn team rules
+  // 3. Interactive PR Q&A (/fix) + Shadowing Engine: Enqueue asynchronously to avoid GitHub 10s webhook timeout
   app.on("pull_request_review_comment.created", async (context) => {
     const comment = context.payload.comment;
 
@@ -177,34 +196,20 @@ const gitPrApp = (app: Probot, options?: AppOptions) => {
       `[INFO] Review comment received from ${author} on ${repoFullName}#${context.payload.pull_request.number} (in_reply_to_id=${comment.in_reply_to_id || "none"})`
     );
 
-    if (comment.in_reply_to_id) {
-      const installationId = context.payload.installation?.id;
-      const apiKey = installationId
-        ? await getDecryptedInstallationKey(installationId).catch(() => null)
-        : null;
-
-      await replyToReviewQuestion(
-        context.octokit,
-        {
-          owner: context.payload.repository.owner.login,
-          repo: context.payload.repository.name,
-          pullNumber: context.payload.pull_request.number,
-          commentId: comment.id,
-          inReplyToId: comment.in_reply_to_id,
-          commentBody: comment.body,
-          diffHunk: comment.diff_hunk,
-          path: comment.path,
-        },
-        context.log,
-        apiKey || undefined
-      );
-    }
-
-    await learnFromReviewComment(
-      repoFullName,
-      comment.body,
-      comment.diff_hunk,
-      context.log
+    await commentQueue.add(
+      "review-comment",
+      {
+        owner: context.payload.repository.owner.login,
+        repo: context.payload.repository.name,
+        pullNumber: context.payload.pull_request.number,
+        commentId: comment.id,
+        inReplyToId: comment.in_reply_to_id,
+        commentBody: comment.body,
+        diffHunk: comment.diff_hunk,
+        path: comment.path,
+        installationId: context.payload.installation?.id,
+      },
+      { jobId: `pr-comment_${comment.id}` }
     );
   });
 
