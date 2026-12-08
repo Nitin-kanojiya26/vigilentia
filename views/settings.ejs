@@ -112,7 +112,7 @@
         <div class="card-header">
           <div>
             <h2>Review Style Guide</h2>
-            <p class="card-subtitle">Parsed and indexed with pgvector RAG per PR.</p>
+            <p class="card-subtitle">Used by Vigilentia to check every pull request against your team rules.</p>
           </div>
           <% if (settings.index_status === 'indexed') { %>
             <span class="badge badge-success">Synced &middot; Rev <%= settings.guide_version %></span>
@@ -148,7 +148,7 @@
               <span class="settings-timestamp">
                 Last saved: <%= settings.updated_at ? new Date(settings.updated_at).toLocaleDateString() : 'Never' %>
               </span>
-              <button type="submit" class="btn btn-primary">Save & Re-Index Guide</button>
+              <button type="submit" class="btn btn-primary">Save &amp; Update Guide</button>
             </div>
           </form>
         </div>

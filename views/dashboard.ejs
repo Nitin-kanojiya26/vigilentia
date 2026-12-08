@@ -195,11 +195,11 @@
       <div class="card">
         <div class="card-header">
           <div>
-            <h2>Indexed Symbol Graph</h2>
-            <p class="card-subtitle">On-demand JS/TS import graph (cached by Git blob SHA)</p>
+            <h2>Repository Map</h2>
+            <p class="card-subtitle">Visual map of your files and how they connect</p>
           </div>
           <span class="badge badge-secondary">
-            <%= (data.symbolGraph && data.symbolGraph.nodes.length) || 0 %> files &middot; <%= (data.symbolGraph && data.symbolGraph.edges.length) || 0 %> edges
+            <%= (data.symbolGraph && data.symbolGraph.nodes.length) || 0 %> files &middot; <%= (data.symbolGraph && data.symbolGraph.edges.length) || 0 %> links
           </span>
         </div>
         <div class="card-body">
@@ -207,13 +207,13 @@
             <div class="symbol-graph-wrap">
               <svg id="symbolGraphSvg" class="symbol-graph-svg" viewBox="0 0 640 260" role="img" aria-label="Repository import graph"></svg>
               <div id="symbolNodeInspector" class="symbol-inspector">
-                <div class="symbol-inspector-title">Select a file node</div>
-                <div class="symbol-inspector-meta">Click any node to inspect its functions, exports, and calls.</div>
+                <div class="symbol-inspector-title">Select a file</div>
+                <div class="symbol-inspector-meta">Click any bubble to view its functions and connected files.</div>
               </div>
             </div>
           <% } else { %>
             <div class="chart-empty-state">
-              <p>No JS/TS files indexed yet. Open or update a pull request to build the symbol graph.</p>
+              <p>No files mapped yet. Open a pull request to view your repository map.</p>
             </div>
           <% } %>
         </div>
@@ -222,8 +222,8 @@
       <div class="card">
         <div class="card-header">
           <div>
-            <h2>Fix Validation Guard</h2>
-            <p class="card-subtitle">Rejected suggestions blocked before posting</p>
+            <h2>Fix Safety Check</h2>
+            <p class="card-subtitle">Broken suggestions blocked before posting</p>
           </div>
         </div>
         <div class="card-body">
@@ -536,7 +536,7 @@
       });
     }
 
-    // 4. Interactive Symbol & Import Graph (SVG, Monochrome + #C8B6FF Accent)
+    // 4. Interactive Repository Bubble Map (Monochrome + #C8B6FF Accent)
     const graphSvg = document.getElementById("symbolGraphSvg");
     const inspector = document.getElementById("symbolNodeInspector");
     const graphData = rawData.symbolGraph || { nodes: [], edges: [] };
@@ -547,92 +547,176 @@
       const svgNS = "http://www.w3.org/2000/svg";
       const W = 640;
       const H = 260;
-      const cx = W / 2;
-      const cy = H / 2;
-      const rx = Math.min(230, 110 + nodes.length * 10);
-      const ry = 85;
 
-      const coords = new Map();
-      nodes.forEach((n, idx) => {
-        if (nodes.length === 1) {
-          coords.set(n.id, { x: cx, y: cy });
-        } else {
-          const angle = (idx / nodes.length) * Math.PI * 2 - Math.PI / 2;
-          coords.set(n.id, {
-            x: cx + Math.cos(angle) * rx,
-            y: cy + Math.sin(angle) * ry,
-          });
-        }
-      });
-
+      const degreeMap = new Map();
       edges.forEach((e) => {
-        const from = coords.get(e.from);
-        const to = coords.get(e.to);
-        if (!from || !to) return;
-        const line = document.createElementNS(svgNS, "line");
-        line.setAttribute("x1", String(from.x));
-        line.setAttribute("y1", String(from.y));
-        line.setAttribute("x2", String(to.x));
-        line.setAttribute("y2", String(to.y));
-        line.setAttribute("stroke", e.uncertain ? "#5C5C66" : "#C8B6FF");
-        line.setAttribute("stroke-opacity", e.uncertain ? "0.6" : "0.45");
-        line.setAttribute("stroke-width", "1.5");
-        if (e.uncertain) line.setAttribute("stroke-dasharray", "4 4");
-        graphSvg.appendChild(line);
+        degreeMap.set(e.from, (degreeMap.get(e.from) || 0) + 1);
+        degreeMap.set(e.to, (degreeMap.get(e.to) || 0) + 1);
       });
 
-      const nodeGroups = [];
+      const weights = new Map();
+      let minW = Infinity;
+      let maxW = -Infinity;
       nodes.forEach((n) => {
-        const pos = coords.get(n.id);
-        const g = document.createElementNS(svgNS, "g");
-        g.setAttribute("class", "graph-node");
-        g.style.cursor = "pointer";
+        const fnCount = (n.functions || []).length;
+        const deg = degreeMap.get(n.id) || 0;
+        const expCount = (n.exports || []).length;
+        const w = fnCount * 4 + deg * 3 + expCount * 1.5;
+        weights.set(n.id, w);
+        if (w < minW) minW = w;
+        if (w > maxW) maxW = w;
+      });
 
-        const rect = document.createElementNS(svgNS, "rect");
-        const label = n.label.length > 18 ? n.label.slice(0, 16) + "…" : n.label;
-        const boxW = Math.max(88, label.length * 7 + 20);
-        rect.setAttribute("x", String(pos.x - boxW / 2));
-        rect.setAttribute("y", String(pos.y - 14));
-        rect.setAttribute("width", String(boxW));
-        rect.setAttribute("height", "28");
-        rect.setAttribute("rx", "6");
-        rect.setAttribute("fill", "#18181B");
-        rect.setAttribute("stroke", "#222226");
-        rect.setAttribute("stroke-width", "1");
+      const MIN_R = 22;
+      const MAX_R = 46;
+      const nodeRadius = new Map();
+      const coords = new Map();
 
-        const text = document.createElementNS(svgNS, "text");
-        text.setAttribute("x", String(pos.x));
-        text.setAttribute("y", String(pos.y + 4));
-        text.setAttribute("text-anchor", "middle");
-        text.setAttribute("fill", "#F4F4F5");
-        text.setAttribute("font-size", "11");
-        text.setAttribute("font-family", "ui-monospace, monospace");
-        text.textContent = label;
+      nodes.forEach((n, idx) => {
+        const w = weights.get(n.id) || 0;
+        const ratio = maxW > minW ? (w - minW) / (maxW - minW) : 0.35;
+        const r = Math.round(MIN_R + Math.pow(ratio, 0.75) * (MAX_R - MIN_R));
+        nodeRadius.set(n.id, r);
 
-        g.appendChild(rect);
-        g.appendChild(text);
+        const angle = idx * 2.3999632;
+        const dist = nodes.length === 1 ? 0 : 48 + Math.sqrt(idx + 1) * 44;
+        coords.set(n.id, {
+          x: W / 2 + Math.cos(angle) * Math.min(250, dist),
+          y: H / 2 + Math.sin(angle) * Math.min(90, dist * 0.65),
+        });
+      });
 
-        g.addEventListener("click", () => {
-          nodeGroups.forEach((ng) => ng.rect.setAttribute("stroke", "#222226"));
-          rect.setAttribute("stroke", "#C8B6FF");
-          if (inspector) {
-            const fns = n.functions.length ? n.functions.join(", ") : "none";
-            const exps = n.exports.length ? n.exports.join(", ") : "none";
-            inspector.innerHTML = "";
-            const titleEl = document.createElement("div");
-            titleEl.className = "symbol-inspector-title";
-            titleEl.textContent = n.id;
-            const metaEl = document.createElement("div");
-            metaEl.className = "symbol-inspector-meta";
-            metaEl.textContent = `Functions: ${fns} • Exports: ${exps} • Imports: ${n.importsCount} • Calls: ${n.callsCount}`;
-            inspector.appendChild(titleEl);
-            inspector.appendChild(metaEl);
+      // Relax bubble positions to avoid overlap
+      for (let step = 0; step < 50; step++) {
+        for (let i = 0; i < nodes.length; i++) {
+          for (let j = i + 1; j < nodes.length; j++) {
+            const a = nodes[i].id;
+            const b = nodes[j].id;
+            const pa = coords.get(a);
+            const pb = coords.get(b);
+            const minD = (nodeRadius.get(a) || 26) + (nodeRadius.get(b) || 26) + 18;
+            const dx = pb.x - pa.x || 0.5;
+            const dy = pb.y - pa.y || 0.5;
+            const d = Math.hypot(dx, dy) || 1;
+            if (d < minD) {
+              const push = ((minD - d) / d) * 0.45;
+              pa.x -= dx * push;
+              pa.y -= dy * push;
+              pb.x += dx * push;
+              pb.y += dy * push;
+            }
           }
+        }
+        nodes.forEach((n) => {
+          const p = coords.get(n.id);
+          const r = nodeRadius.get(n.id) || 26;
+          p.x = Math.max(r + 12, Math.min(W - r - 12, p.x));
+          p.y = Math.max(r + 12, Math.min(H - r - 12, p.y));
+        });
+      }
+
+      let selectedId = nodes[0]?.id || null;
+
+      function renderMiniGraph() {
+        graphSvg.innerHTML = "";
+        edges.forEach((e) => {
+          const p1 = coords.get(e.from);
+          const p2 = coords.get(e.to);
+          if (!p1 || !p2) return;
+          const isConnected = selectedId && (e.from === selectedId || e.to === selectedId);
+          const dx = p2.x - p1.x;
+          const dy = p2.y - p1.y;
+          const dist = Math.hypot(dx, dy) || 1;
+          const mx = (p1.x + p2.x) / 2 - (dy / dist) * 14;
+          const my = (p1.y + p2.y) / 2 + (dx / dist) * 14;
+          const path = document.createElementNS(svgNS, "path");
+          path.setAttribute("d", `M ${p1.x} ${p1.y} Q ${mx} ${my} ${p2.x} ${p2.y}`);
+          path.setAttribute("fill", "none");
+          path.setAttribute("stroke", e.uncertain ? "#8A8A93" : "#C8B6FF");
+          path.setAttribute("stroke-opacity", isConnected ? "0.9" : "0.25");
+          path.setAttribute("stroke-width", isConnected ? "2" : "1.2");
+          if (e.uncertain) path.setAttribute("stroke-dasharray", "4 4");
+          graphSvg.appendChild(path);
         });
 
-        nodeGroups.push({ rect });
-        graphSvg.appendChild(g);
-      });
+        nodes.forEach((n) => {
+          const pos = coords.get(n.id);
+          const r = nodeRadius.get(n.id) || 26;
+          const isSelected = n.id === selectedId;
+          const g = document.createElementNS(svgNS, "g");
+          g.style.cursor = "pointer";
+
+          if (isSelected) {
+            const halo = document.createElementNS(svgNS, "circle");
+            halo.setAttribute("cx", String(pos.x));
+            halo.setAttribute("cy", String(pos.y));
+            halo.setAttribute("r", String(r + 4));
+            halo.setAttribute("fill", "none");
+            halo.setAttribute("stroke", "#C8B6FF");
+            halo.setAttribute("stroke-opacity", "0.35");
+            halo.setAttribute("stroke-width", "1.5");
+            graphSvg.appendChild(halo);
+          }
+
+          const circle = document.createElementNS(svgNS, "circle");
+          circle.setAttribute("cx", String(pos.x));
+          circle.setAttribute("cy", String(pos.y));
+          circle.setAttribute("r", String(r));
+          circle.setAttribute("fill", isSelected ? "#18181B" : "#111113");
+          circle.setAttribute("stroke", isSelected ? "#C8B6FF" : "#222226");
+          circle.setAttribute("stroke-width", isSelected ? "1.8" : "1.1");
+
+          const fnCount = (n.functions || []).length;
+          const maxChars = Math.max(7, Math.floor((r * 1.65) / 6.2));
+          const shortLabel = n.label.length > maxChars ? n.label.slice(0, maxChars - 1) + "…" : n.label;
+
+          const text = document.createElementNS(svgNS, "text");
+          text.setAttribute("x", String(pos.x));
+          text.setAttribute("y", String(pos.y - 1));
+          text.setAttribute("text-anchor", "middle");
+          text.setAttribute("fill", isSelected ? "#C8B6FF" : "#F4F4F5");
+          text.setAttribute("font-size", r >= 36 ? "11" : "10");
+          text.setAttribute("font-family", "ui-monospace, monospace");
+          text.textContent = shortLabel;
+
+          const subText = document.createElementNS(svgNS, "text");
+          subText.setAttribute("x", String(pos.x));
+          subText.setAttribute("y", String(pos.y + 12));
+          subText.setAttribute("text-anchor", "middle");
+          subText.setAttribute("fill", "#8A8A93");
+          subText.setAttribute("font-size", "9.5");
+          subText.setAttribute("font-family", "'Inter', sans-serif");
+          subText.textContent = `${fnCount} fn`;
+
+          g.appendChild(circle);
+          g.appendChild(text);
+          g.appendChild(subText);
+
+          g.addEventListener("click", () => {
+            selectedId = n.id;
+            renderMiniGraph();
+          });
+
+          graphSvg.appendChild(g);
+        });
+
+        const active = nodes.find((n) => n.id === selectedId);
+        if (inspector && active) {
+          const fns = active.functions.length ? active.functions.join(", ") : "None";
+          const linkCount = edges.filter((e) => e.from === active.id || e.to === active.id).length;
+          inspector.innerHTML = "";
+          const titleEl = document.createElement("div");
+          titleEl.className = "symbol-inspector-title";
+          titleEl.textContent = active.id;
+          const metaEl = document.createElement("div");
+          metaEl.className = "symbol-inspector-meta";
+          metaEl.textContent = `Functions: ${fns} • Linked files: ${linkCount}`;
+          inspector.appendChild(titleEl);
+          inspector.appendChild(metaEl);
+        }
+      }
+
+      renderMiniGraph();
     }
   });
 </script>

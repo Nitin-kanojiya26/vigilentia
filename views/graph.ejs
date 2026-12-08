@@ -3,8 +3,8 @@
 <main class="container page-content graph-page-container">
   <div class="page-header">
     <div class="page-header-text">
-      <h1>Repository Bubble Graph</h1>
-      <p class="subtitle">Interactive JS/TS dependency bubbles &amp; complete function explorer.</p>
+      <h1>Repository Map</h1>
+      <p class="subtitle">Explore files, functions, and how your code connects.</p>
     </div>
     <div style="display: flex; gap: 10px; align-items: center; flex-wrap: wrap;">
       <% if (repos && repos.length > 0) { %>
@@ -41,10 +41,9 @@
       <div class="graph-toolbar-left">
         <span class="badge badge-secondary"><%= graph.repo %></span>
         <span class="badge badge-secondary"><%= graph.nodes.length %> files</span>
-        <span class="badge badge-secondary"><%= graph.edges.length %> edges</span>
-        <span class="badge badge-secondary">Cache: <%= graph.cacheHits %> &middot; Fetched: <%= graph.blobsFetched %></span>
+        <span class="badge badge-secondary"><%= graph.edges.length %> links</span>
         <% if (graph.truncated) { %>
-          <span class="badge badge-warning">Capped at 150 files</span>
+          <span class="badge badge-warning">Showing first 150 files</span>
         <% } %>
       </div>
       <div class="graph-toolbar-right">
@@ -80,18 +79,17 @@
           <g id="graphViewport"></g>
         </svg>
         <div class="graph-legend">
-          <span><i class="legend-dot legend-solid"></i> Static import</span>
-          <span><i class="legend-dot legend-dashed"></i> Dynamic / uncertain</span>
-          <span class="legend-tip">Drag bubbles to rearrange &bull; Click any bubble to inspect all functions</span>
+          <span><i class="legend-dot legend-solid"></i> Direct link</span>
+          <span><i class="legend-dot legend-dashed"></i> Dynamic link</span>
         </div>
       </div>
 
       <!-- Right: Function & Dependency Inspector -->
       <aside class="graph-inspector-card" id="fullGraphInspector">
         <div class="inspector-empty">
-          <div class="inspector-empty-title">Select a File Bubble</div>
+          <div class="inspector-empty-title">Select a File</div>
           <p class="inspector-empty-desc">
-            Click any bubble on the canvas to view all functions inside that file (with exact line ranges), its exports, and its import connections.
+            Click any bubble to view its functions and connected files.
           </p>
         </div>
       </aside>
@@ -233,7 +231,9 @@
         ? node.functionDetails
         : (node.functions || []).map((name) => ({ name, start: null, end: null }));
 
-      statsEl.textContent = `${fnDetails.length} functions · ${(node.exports || []).length} exports · ${node.importsCount} imports · ${node.callsCount} calls`;
+      const outgoing = (graphData.edges || []).filter((e) => e.from === node.id);
+      const incoming = (graphData.edges || []).filter((e) => e.to === node.id);
+      statsEl.textContent = `${fnDetails.length} functions · ${outgoing.length + incoming.length} linked files`;
       header.appendChild(pathEl);
       header.appendChild(statsEl);
       inspector.appendChild(header);
@@ -268,17 +268,17 @@
       } else {
         const emptyFn = document.createElement("div");
         emptyFn.className = "inspector-muted";
-        emptyFn.textContent = "No named functions detected (top-level module code).";
+        emptyFn.textContent = "No named functions in this file.";
         fnSection.appendChild(emptyFn);
       }
       inspector.appendChild(fnSection);
 
-      // 2. Exports Section
+      // 2. Shared Outside File
       const expSection = document.createElement("div");
       expSection.className = "inspector-section";
       const expTitle = document.createElement("div");
       expTitle.className = "inspector-section-title";
-      expTitle.textContent = `Exports (${(node.exports || []).length})`;
+      expTitle.textContent = `Shared Functions (${(node.exports || []).length})`;
       expSection.appendChild(expTitle);
       if (node.exports && node.exports.length > 0) {
         const chips = document.createElement("div");
@@ -293,26 +293,23 @@
       } else {
         const none = document.createElement("div");
         none.className = "inspector-muted";
-        none.textContent = "No exports";
+        none.textContent = "None shared";
         expSection.appendChild(none);
       }
       inspector.appendChild(expSection);
 
-      // 3. Connected Files (Imports & Imported By)
-      const outgoing = (graphData.edges || []).filter((e) => e.from === node.id);
-      const incoming = (graphData.edges || []).filter((e) => e.to === node.id);
-
+      // 3. Connected Files
       const depSection = document.createElement("div");
       depSection.className = "inspector-section";
       const depTitle = document.createElement("div");
       depTitle.className = "inspector-section-title";
-      depTitle.textContent = `Connections (${outgoing.length} out · ${incoming.length} in)`;
+      depTitle.textContent = `Linked Files (${outgoing.length + incoming.length})`;
       depSection.appendChild(depTitle);
 
       if (outgoing.length === 0 && incoming.length === 0) {
         const none = document.createElement("div");
         none.className = "inspector-muted";
-        none.textContent = "Standalone file (no relative repo imports).";
+        none.textContent = "No linked files.";
         depSection.appendChild(none);
       } else {
         const chips = document.createElement("div");
