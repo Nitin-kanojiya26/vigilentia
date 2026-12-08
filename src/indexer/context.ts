@@ -310,6 +310,7 @@ export interface RepoGraphResult {
     id: string;
     label: string;
     functions: string[];
+    functionDetails?: Array<{ name: string; start: number; end: number }>;
     exports: string[];
     importsCount: number;
     callsCount: number;
@@ -392,6 +393,7 @@ export async function buildFullRepoGraph(
       id: filePath,
       label: filePath.split("/").pop() || filePath,
       functions: syms.functions.map((f) => f.name),
+      functionDetails: syms.functions,
       exports: syms.exports.map((e) => e.name),
       importsCount: syms.imports.length,
       callsCount: syms.calls.length,

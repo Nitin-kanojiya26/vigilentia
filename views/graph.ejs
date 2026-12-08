@@ -1,10 +1,10 @@
 <%- include('partials/header') %>
 
-<main class="container page-content">
+<main class="container page-content graph-page-container">
   <div class="page-header">
     <div class="page-header-text">
-      <h1>Repository Symbol Graph</h1>
-      <p class="subtitle">Full-repository JS/TS import &amp; symbol map (cached by Git blob SHA).</p>
+      <h1>Repository Bubble Graph</h1>
+      <p class="subtitle">Interactive JS/TS dependency bubbles &amp; complete function explorer.</p>
     </div>
     <div style="display: flex; gap: 10px; align-items: center; flex-wrap: wrap;">
       <% if (repos && repos.length > 0) { %>
@@ -33,40 +33,68 @@
     <div class="card" style="text-align: center; padding: 48px 20px;">
       <h2>No JS/TS Files Found</h2>
       <p style="color: var(--text-muted); margin-top: 6px;">
-        Open a Pull Request on a repository with JavaScript or TypeScript files to view its dependency graph.
+        Open a Pull Request on a repository with JavaScript or TypeScript files to view its bubble graph.
       </p>
     </div>
   <% } else { %>
-    <div class="card">
-      <div class="card-header">
-        <div style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap;">
-          <h2><%= graph.repo %></h2>
-          <span class="badge badge-secondary">
-            <%= graph.nodes.length %> files &middot; <%= graph.edges.length %> edges
-          </span>
-          <span class="badge badge-secondary">
-            Cache hits: <%= graph.cacheHits %> &middot; Fetched: <%= graph.blobsFetched %>
-          </span>
-          <% if (graph.truncated) { %>
-            <span class="badge badge-warning">Capped at 150 files</span>
-          <% } %>
-        </div>
+    <div class="graph-toolbar">
+      <div class="graph-toolbar-left">
+        <span class="badge badge-secondary"><%= graph.repo %></span>
+        <span class="badge badge-secondary"><%= graph.nodes.length %> files</span>
+        <span class="badge badge-secondary"><%= graph.edges.length %> edges</span>
+        <span class="badge badge-secondary">Cache: <%= graph.cacheHits %> &middot; Fetched: <%= graph.blobsFetched %></span>
+        <% if (graph.truncated) { %>
+          <span class="badge badge-warning">Capped at 150 files</span>
+        <% } %>
+      </div>
+      <div class="graph-toolbar-right">
         <input
           type="text"
           id="graphFilterInput"
-          class="form-control"
-          placeholder="Filter files..."
-          style="max-width: 220px; height: 32px; font-size: 12px;"
+          class="form-control graph-search-input"
+          placeholder="Search file or function..."
         >
-      </div>
-
-      <div class="card-body">
-        <svg id="fullRepoGraphSvg" class="symbol-graph-svg" style="height: 520px;" viewBox="0 0 960 520" role="img" aria-label="Full repository dependency graph"></svg>
-        <div id="fullGraphInspector" class="symbol-inspector" style="margin-top: 12px;">
-          <div class="symbol-inspector-title">Select a file node</div>
-          <div class="symbol-inspector-meta">Click any file node to highlight its imports/dependents and inspect functions &amp; exports. Solid lavender = static import; dashed = dynamic/uncertain.</div>
+        <div class="graph-zoom-controls">
+          <button type="button" id="zoomOutBtn" class="btn btn-secondary btn-sm" title="Zoom out">&minus;</button>
+          <button type="button" id="zoomResetBtn" class="btn btn-secondary btn-sm" title="Reset view">Reset</button>
+          <button type="button" id="zoomInBtn" class="btn btn-secondary btn-sm" title="Zoom in">+</button>
         </div>
       </div>
+    </div>
+
+    <div class="graph-workspace">
+      <!-- Left: Interactive Bubble Canvas -->
+      <div class="graph-canvas-card">
+        <svg id="fullRepoGraphSvg" class="bubble-graph-svg" viewBox="0 0 900 580" role="img" aria-label="Full repository bubble dependency graph">
+          <defs>
+            <marker id="arrow-default" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1.5 L 8 5 L 0 8.5 z" fill="#C8B6FF" fill-opacity="0.55"></path>
+            </marker>
+            <marker id="arrow-active" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1.5 L 8 5 L 0 8.5 z" fill="#C8B6FF"></path>
+            </marker>
+            <marker id="arrow-uncertain" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1.5 L 8 5 L 0 8.5 z" fill="#8A8A93"></path>
+            </marker>
+          </defs>
+          <g id="graphViewport"></g>
+        </svg>
+        <div class="graph-legend">
+          <span><i class="legend-dot legend-solid"></i> Static import</span>
+          <span><i class="legend-dot legend-dashed"></i> Dynamic / uncertain</span>
+          <span class="legend-tip">Drag bubbles to rearrange &bull; Click any bubble to inspect all functions</span>
+        </div>
+      </div>
+
+      <!-- Right: Function & Dependency Inspector -->
+      <aside class="graph-inspector-card" id="fullGraphInspector">
+        <div class="inspector-empty">
+          <div class="inspector-empty-title">Select a File Bubble</div>
+          <p class="inspector-empty-desc">
+            Click any bubble on the canvas to view all functions inside that file (with exact line ranges), its exports, and its import connections.
+          </p>
+        </div>
+      </aside>
     </div>
   <% } %>
 </main>
@@ -74,130 +102,408 @@
 <script>
   document.addEventListener("DOMContentLoaded", function () {
     const svg = document.getElementById("fullRepoGraphSvg");
+    const viewport = document.getElementById("graphViewport");
     const inspector = document.getElementById("fullGraphInspector");
     const filterInput = document.getElementById("graphFilterInput");
-    const graphData = <%- JSON.stringify(graph || { nodes: [], edges: [] }).replace(/</g, '\\u003c') %>;
+    const zoomInBtn = document.getElementById("zoomInBtn");
+    const zoomOutBtn = document.getElementById("zoomOutBtn");
+    const zoomResetBtn = document.getElementById("zoomResetBtn");
 
-    if (!svg || !graphData.nodes || graphData.nodes.length === 0) return;
+    const graphData = <%- JSON.stringify(graph || { nodes: [], edges: [] }).replace(/</g, '\\u003c') %>;
+    if (!svg || !viewport || !graphData.nodes || graphData.nodes.length === 0) return;
 
     const svgNS = "http://www.w3.org/2000/svg";
-    const W = 960;
-    const H = 520;
-    const cx = W / 2;
-    const cy = H / 2;
+    const W = 900;
+    const H = 580;
 
-    function render(filterText) {
-      svg.innerHTML = "";
+    let scale = 1;
+    let panX = 0;
+    let panY = 0;
+    let selectedNodeId = graphData.nodes[0]?.id || null;
+
+    function applyTransform() {
+      viewport.setAttribute("transform", `translate(${panX}, ${panY}) scale(${scale})`);
+    }
+
+    if (zoomInBtn) zoomInBtn.addEventListener("click", () => { scale = Math.min(2.2, scale + 0.2); applyTransform(); });
+    if (zoomOutBtn) zoomOutBtn.addEventListener("click", () => { scale = Math.max(0.45, scale - 0.2); applyTransform(); });
+    if (zoomResetBtn) zoomResetBtn.addEventListener("click", () => { scale = 1; panX = 0; panY = 0; applyTransform(); });
+
+    // Compute bubble radii dynamically using min-max scaling across the repo
+    const degreeMap = new Map();
+    (graphData.edges || []).forEach((e) => {
+      degreeMap.set(e.from, (degreeMap.get(e.from) || 0) + 1);
+      degreeMap.set(e.to, (degreeMap.get(e.to) || 0) + 1);
+    });
+
+    const weights = new Map();
+    let minWeight = Infinity;
+    let maxWeight = -Infinity;
+
+    graphData.nodes.forEach((n) => {
+      const fnCount = (n.functionDetails || n.functions || []).length;
+      const deg = degreeMap.get(n.id) || 0;
+      const expCount = (n.exports || []).length;
+      const callsCount = n.callsCount || 0;
+      const w = fnCount * 4 + deg * 3 + expCount * 1.5 + callsCount * 0.3;
+      weights.set(n.id, w);
+      if (w < minWeight) minWeight = w;
+      if (w > maxWeight) maxWeight = w;
+    });
+
+    const MIN_R = 26;
+    const MAX_R = 72;
+    const nodeRadius = new Map();
+    const positions = new Map();
+
+    graphData.nodes.forEach((n, idx) => {
+      const w = weights.get(n.id) || 0;
+      const ratio = maxWeight > minWeight ? (w - minWeight) / (maxWeight - minWeight) : 0.35;
+      const r = Math.round(MIN_R + Math.pow(ratio, 0.75) * (MAX_R - MIN_R));
+      nodeRadius.set(n.id, r);
+
+      // Initial golden-angle spiral layout so bubbles never overlap
+      const angle = idx * 2.3999632;
+      const dist = graphData.nodes.length === 1 ? 0 : 85 + Math.sqrt(idx + 1) * 68;
+      positions.set(n.id, {
+        x: W / 2 + Math.cos(angle) * Math.min(360, dist),
+        y: H / 2 + Math.sin(angle) * Math.min(220, dist * 0.72),
+      });
+    });
+
+    // Quick spring/repulsion relaxation (60 iterations) for clean organic bubble spacing
+    for (let step = 0; step < 60; step++) {
+      for (let i = 0; i < graphData.nodes.length; i++) {
+        for (let j = i + 1; j < graphData.nodes.length; j++) {
+          const a = graphData.nodes[i].id;
+          const b = graphData.nodes[j].id;
+          const pa = positions.get(a);
+          const pb = positions.get(b);
+          const minDist = (nodeRadius.get(a) || 34) + (nodeRadius.get(b) || 34) + 34;
+          const dx = pb.x - pa.x || 0.5;
+          const dy = pb.y - pa.y || 0.5;
+          const d = Math.hypot(dx, dy) || 1;
+          if (d < minDist) {
+            const push = ((minDist - d) / d) * 0.45;
+            pa.x -= dx * push;
+            pa.y -= dy * push;
+            pb.x += dx * push;
+            pb.y += dy * push;
+          }
+        }
+      }
+      // Pull connected bubbles gently closer
+      (graphData.edges || []).forEach((e) => {
+        const pa = positions.get(e.from);
+        const pb = positions.get(e.to);
+        if (!pa || !pb) return;
+        const dx = pb.x - pa.x;
+        const dy = pb.y - pa.y;
+        const d = Math.hypot(dx, dy) || 1;
+        if (d > 165) {
+          const pull = ((d - 165) / d) * 0.08;
+          pa.x += dx * pull;
+          pa.y += dy * pull;
+          pb.x -= dx * pull;
+          pb.y -= dy * pull;
+        }
+      });
+      // Keep inside viewport bounds
+      graphData.nodes.forEach((n) => {
+        const p = positions.get(n.id);
+        const r = nodeRadius.get(n.id) || 34;
+        p.x = Math.max(r + 16, Math.min(W - r - 16, p.x));
+        p.y = Math.max(r + 16, Math.min(H - r - 16, p.y));
+      });
+    }
+
+    function renderInspector(node) {
+      if (!inspector || !node) return;
+      inspector.innerHTML = "";
+
+      const header = document.createElement("div");
+      header.className = "inspector-header";
+      const pathEl = document.createElement("div");
+      pathEl.className = "inspector-file-path";
+      pathEl.textContent = node.id;
+      const statsEl = document.createElement("div");
+      statsEl.className = "inspector-stats-row";
+
+      const fnDetails = node.functionDetails && node.functionDetails.length
+        ? node.functionDetails
+        : (node.functions || []).map((name) => ({ name, start: null, end: null }));
+
+      statsEl.textContent = `${fnDetails.length} functions · ${(node.exports || []).length} exports · ${node.importsCount} imports · ${node.callsCount} calls`;
+      header.appendChild(pathEl);
+      header.appendChild(statsEl);
+      inspector.appendChild(header);
+
+      // 1. Functions Section (ALL functions in this file)
+      const fnSection = document.createElement("div");
+      fnSection.className = "inspector-section";
+      const fnTitle = document.createElement("div");
+      fnTitle.className = "inspector-section-title";
+      fnTitle.textContent = `Functions (${fnDetails.length})`;
+      fnSection.appendChild(fnTitle);
+
+      if (fnDetails.length > 0) {
+        const fnList = document.createElement("ul");
+        fnList.className = "inspector-fn-list";
+        fnDetails.forEach((fn) => {
+          const li = document.createElement("li");
+          li.className = "inspector-fn-item";
+          const nameSpan = document.createElement("span");
+          nameSpan.className = "inspector-fn-name";
+          nameSpan.textContent = `${fn.name}()`;
+          li.appendChild(nameSpan);
+          if (fn.start != null) {
+            const lineSpan = document.createElement("span");
+            lineSpan.className = "inspector-fn-lines";
+            lineSpan.textContent = fn.end && fn.end !== fn.start ? `L${fn.start}–${fn.end}` : `L${fn.start}`;
+            li.appendChild(lineSpan);
+          }
+          fnList.appendChild(li);
+        });
+        fnSection.appendChild(fnList);
+      } else {
+        const emptyFn = document.createElement("div");
+        emptyFn.className = "inspector-muted";
+        emptyFn.textContent = "No named functions detected (top-level module code).";
+        fnSection.appendChild(emptyFn);
+      }
+      inspector.appendChild(fnSection);
+
+      // 2. Exports Section
+      const expSection = document.createElement("div");
+      expSection.className = "inspector-section";
+      const expTitle = document.createElement("div");
+      expTitle.className = "inspector-section-title";
+      expTitle.textContent = `Exports (${(node.exports || []).length})`;
+      expSection.appendChild(expTitle);
+      if (node.exports && node.exports.length > 0) {
+        const chips = document.createElement("div");
+        chips.className = "inspector-chip-row";
+        node.exports.forEach((exp) => {
+          const chip = document.createElement("span");
+          chip.className = "inspector-chip";
+          chip.textContent = exp;
+          chips.appendChild(chip);
+        });
+        expSection.appendChild(chips);
+      } else {
+        const none = document.createElement("div");
+        none.className = "inspector-muted";
+        none.textContent = "No exports";
+        expSection.appendChild(none);
+      }
+      inspector.appendChild(expSection);
+
+      // 3. Connected Files (Imports & Imported By)
+      const outgoing = (graphData.edges || []).filter((e) => e.from === node.id);
+      const incoming = (graphData.edges || []).filter((e) => e.to === node.id);
+
+      const depSection = document.createElement("div");
+      depSection.className = "inspector-section";
+      const depTitle = document.createElement("div");
+      depTitle.className = "inspector-section-title";
+      depTitle.textContent = `Connections (${outgoing.length} out · ${incoming.length} in)`;
+      depSection.appendChild(depTitle);
+
+      if (outgoing.length === 0 && incoming.length === 0) {
+        const none = document.createElement("div");
+        none.className = "inspector-muted";
+        none.textContent = "Standalone file (no relative repo imports).";
+        depSection.appendChild(none);
+      } else {
+        const chips = document.createElement("div");
+        chips.className = "inspector-chip-row";
+        outgoing.forEach((e) => {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "inspector-dep-btn";
+          btn.textContent = `→ ${e.to.split("/").pop()}`;
+          btn.title = `Imports ${e.to}`;
+          btn.addEventListener("click", () => {
+            selectedNodeId = e.to;
+            renderGraph(filterInput ? filterInput.value : "");
+          });
+          chips.appendChild(btn);
+        });
+        incoming.forEach((e) => {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "inspector-dep-btn";
+          btn.textContent = `← ${e.from.split("/").pop()}`;
+          btn.title = `Imported by ${e.from}`;
+          btn.addEventListener("click", () => {
+            selectedNodeId = e.from;
+            renderGraph(filterInput ? filterInput.value : "");
+          });
+          chips.appendChild(btn);
+        });
+        depSection.appendChild(chips);
+      }
+      inspector.appendChild(depSection);
+    }
+
+    function computeCurvePath(fromPos, toPos, toRadius) {
+      const dx = toPos.x - fromPos.x;
+      const dy = toPos.y - fromPos.y;
+      const dist = Math.hypot(dx, dy) || 1;
+      const endX = toPos.x - (dx / dist) * (toRadius + 4);
+      const endY = toPos.y - (dy / dist) * (toRadius + 4);
+      const mx = (fromPos.x + endX) / 2 - (dy / dist) * 18;
+      const my = (fromPos.y + endY) / 2 + (dx / dist) * 18;
+      return `M ${fromPos.x} ${fromPos.y} Q ${mx} ${my} ${endX} ${endY}`;
+    }
+
+    function renderGraph(filterText) {
+      viewport.innerHTML = "";
       const q = (filterText || "").toLowerCase().trim();
       const visibleNodes = q
-        ? graphData.nodes.filter((n) => n.id.toLowerCase().includes(q))
+        ? graphData.nodes.filter((n) => {
+            const matchesFile = n.id.toLowerCase().includes(q);
+            const matchesFn = (n.functions || []).some((fn) => fn.toLowerCase().includes(q));
+            return matchesFile || matchesFn;
+          })
         : graphData.nodes;
+
       const visibleSet = new Set(visibleNodes.map((n) => n.id));
       const visibleEdges = (graphData.edges || []).filter(
         (e) => visibleSet.has(e.from) && visibleSet.has(e.to)
       );
 
-      const coords = new Map();
-      const nCount = visibleNodes.length;
-      if (nCount === 1) {
-        coords.set(visibleNodes[0].id, { x: cx, y: cy });
-      } else {
-        // Multi-ring radial layout for clean readability on larger repos
-        const innerCap = Math.min(nCount, 12);
-        visibleNodes.forEach((n, idx) => {
-          const ring = idx < innerCap ? 0 : 1;
-          const ringCount = ring === 0 ? innerCap : nCount - innerCap;
-          const ringIdx = ring === 0 ? idx : idx - innerCap;
-          const rx = ring === 0 ? Math.min(250, 90 + ringCount * 12) : 410;
-          const ry = ring === 0 ? Math.min(130, 60 + ringCount * 7) : 215;
-          const angle = (ringIdx / ringCount) * Math.PI * 2 - Math.PI / 2;
-          coords.set(n.id, {
-            x: cx + Math.cos(angle) * rx,
-            y: cy + Math.sin(angle) * ry,
-          });
-        });
+      if (selectedNodeId && !visibleSet.has(selectedNodeId)) {
+        selectedNodeId = visibleNodes[0]?.id || null;
       }
 
-      const edgeEls = [];
+      // Draw curved edges first
       visibleEdges.forEach((e) => {
-        const from = coords.get(e.from);
-        const to = coords.get(e.to);
-        if (!from || !to) return;
-        const line = document.createElementNS(svgNS, "line");
-        line.setAttribute("x1", String(from.x));
-        line.setAttribute("y1", String(from.y));
-        line.setAttribute("x2", String(to.x));
-        line.setAttribute("y2", String(to.y));
-        line.setAttribute("stroke", e.uncertain ? "#5C5C66" : "#C8B6FF");
-        line.setAttribute("stroke-opacity", e.uncertain ? "0.45" : "0.35");
-        line.setAttribute("stroke-width", "1.4");
-        if (e.uncertain) line.setAttribute("stroke-dasharray", "4 4");
-        svg.appendChild(line);
-        edgeEls.push({ line, from: e.from, to: e.to, uncertain: e.uncertain });
+        const p1 = positions.get(e.from);
+        const p2 = positions.get(e.to);
+        if (!p1 || !p2) return;
+        const isConnected = selectedNodeId && (e.from === selectedNodeId || e.to === selectedNodeId);
+        const path = document.createElementNS(svgNS, "path");
+        path.setAttribute("d", computeCurvePath(p1, p2, nodeRadius.get(e.to) || 34));
+        path.setAttribute("fill", "none");
+        path.setAttribute("stroke", e.uncertain ? "#8A8A93" : "#C8B6FF");
+        path.setAttribute("stroke-opacity", isConnected ? "0.9" : (selectedNodeId ? "0.14" : "0.35"));
+        path.setAttribute("stroke-width", isConnected ? "2.2" : "1.4");
+        if (e.uncertain) {
+          path.setAttribute("stroke-dasharray", "5 4");
+          path.setAttribute("marker-end", "url(#arrow-uncertain)");
+        } else {
+          path.setAttribute("marker-end", isConnected ? "url(#arrow-active)" : "url(#arrow-default)");
+        }
+        viewport.appendChild(path);
       });
 
-      const nodeGroups = [];
+      // Draw circular bubbles
       visibleNodes.forEach((n) => {
-        const pos = coords.get(n.id);
+        const pos = positions.get(n.id);
+        const r = nodeRadius.get(n.id) || 34;
+        const isSelected = n.id === selectedNodeId;
+        const isNeighbor = (graphData.edges || []).some(
+          (e) =>
+            (e.from === selectedNodeId && e.to === n.id) ||
+            (e.to === selectedNodeId && e.from === n.id)
+        );
+
         const g = document.createElementNS(svgNS, "g");
-        g.style.cursor = "pointer";
+        g.style.cursor = "grab";
 
-        const rect = document.createElementNS(svgNS, "rect");
-        const label = n.label.length > 20 ? n.label.slice(0, 18) + "…" : n.label;
-        const boxW = Math.max(88, label.length * 6.8 + 18);
-        rect.setAttribute("x", String(pos.x - boxW / 2));
-        rect.setAttribute("y", String(pos.y - 13));
-        rect.setAttribute("width", String(boxW));
-        rect.setAttribute("height", "26");
-        rect.setAttribute("rx", "6");
-        rect.setAttribute("fill", "#18181B");
-        rect.setAttribute("stroke", "#222226");
-        rect.setAttribute("stroke-width", "1");
+        // Outer subtle glow ring for selected bubble
+        if (isSelected) {
+          const halo = document.createElementNS(svgNS, "circle");
+          halo.setAttribute("cx", String(pos.x));
+          halo.setAttribute("cy", String(pos.y));
+          halo.setAttribute("r", String(r + 5));
+          halo.setAttribute("fill", "none");
+          halo.setAttribute("stroke", "#C8B6FF");
+          halo.setAttribute("stroke-opacity", "0.35");
+          halo.setAttribute("stroke-width", "2");
+          viewport.appendChild(halo);
+        }
 
-        const text = document.createElementNS(svgNS, "text");
-        text.setAttribute("x", String(pos.x));
-        text.setAttribute("y", String(pos.y + 4));
-        text.setAttribute("text-anchor", "middle");
-        text.setAttribute("fill", "#F4F4F5");
-        text.setAttribute("font-size", "11");
-        text.setAttribute("font-family", "ui-monospace, monospace");
-        text.textContent = label;
+        const circle = document.createElementNS(svgNS, "circle");
+        circle.setAttribute("cx", String(pos.x));
+        circle.setAttribute("cy", String(pos.y));
+        circle.setAttribute("r", String(r));
+        circle.setAttribute("fill", isSelected ? "#18181B" : "#111113");
+        circle.setAttribute("stroke", isSelected ? "#C8B6FF" : isNeighbor ? "rgba(200, 182, 255, 0.55)" : "#222226");
+        circle.setAttribute("stroke-width", isSelected ? "2" : "1.2");
 
-        g.appendChild(rect);
-        g.appendChild(text);
+        const fnCount = (n.functionDetails || n.functions || []).length;
+        const maxChars = Math.max(8, Math.floor((r * 1.7) / 6.5));
+        const shortName = n.label.length > maxChars ? n.label.slice(0, maxChars - 1) + "…" : n.label;
+        const labelSize = r >= 54 ? "12" : r >= 38 ? "11" : "10";
 
-        g.addEventListener("click", () => {
-          nodeGroups.forEach((ng) => ng.rect.setAttribute("stroke", "#222226"));
-          rect.setAttribute("stroke", "#C8B6FF");
-          edgeEls.forEach((el) => {
-            const connected = el.from === n.id || el.to === n.id;
-            el.line.setAttribute("stroke-opacity", connected ? "0.95" : "0.12");
-            el.line.setAttribute("stroke-width", connected ? "2.2" : "1");
-          });
+        const labelText = document.createElementNS(svgNS, "text");
+        labelText.setAttribute("x", String(pos.x));
+        labelText.setAttribute("y", String(pos.y - 2));
+        labelText.setAttribute("text-anchor", "middle");
+        labelText.setAttribute("fill", isSelected ? "#C8B6FF" : "#F4F4F5");
+        labelText.setAttribute("font-size", labelSize);
+        labelText.setAttribute("font-weight", isSelected ? "600" : "500");
+        labelText.setAttribute("font-family", "ui-monospace, monospace");
+        labelText.textContent = shortName;
 
-          if (inspector) {
-            inspector.innerHTML = "";
-            const titleEl = document.createElement("div");
-            titleEl.className = "symbol-inspector-title";
-            titleEl.textContent = n.id;
-            const metaEl = document.createElement("div");
-            metaEl.className = "symbol-inspector-meta";
-            const fns = n.functions.length ? n.functions.join(", ") : "none";
-            const exps = n.exports.length ? n.exports.join(", ") : "none";
-            metaEl.textContent = `Functions: ${fns} • Exports: ${exps} • Imports: ${n.importsCount} • Calls: ${n.callsCount}`;
-            inspector.appendChild(titleEl);
-            inspector.appendChild(metaEl);
+        const countText = document.createElementNS(svgNS, "text");
+        countText.setAttribute("x", String(pos.x));
+        countText.setAttribute("y", String(pos.y + 13));
+        countText.setAttribute("text-anchor", "middle");
+        countText.setAttribute("fill", "#8A8A93");
+        countText.setAttribute("font-size", "10");
+        countText.setAttribute("font-family", "'Inter', sans-serif");
+        countText.textContent = `${fnCount} fn`;
+
+        g.appendChild(circle);
+        g.appendChild(labelText);
+        g.appendChild(countText);
+
+        // Drag + Click support
+        let dragging = false;
+        let moved = false;
+        let startMouse = { x: 0, y: 0 };
+
+        g.addEventListener("pointerdown", (ev) => {
+          dragging = true;
+          moved = false;
+          startMouse = { x: ev.clientX, y: ev.clientY };
+          g.setPointerCapture(ev.pointerId);
+        });
+
+        g.addEventListener("pointermove", (ev) => {
+          if (!dragging) return;
+          const dx = (ev.clientX - startMouse.x) / scale;
+          const dy = (ev.clientY - startMouse.y) / scale;
+          if (Math.hypot(dx, dy) > 3) moved = true;
+          pos.x += dx;
+          pos.y += dy;
+          startMouse = { x: ev.clientX, y: ev.clientY };
+          renderGraph(filterInput ? filterInput.value : "");
+        });
+
+        g.addEventListener("pointerup", () => {
+          dragging = false;
+          if (!moved) {
+            selectedNodeId = n.id;
+            renderGraph(filterInput ? filterInput.value : "");
           }
         });
 
-        nodeGroups.push({ rect });
-        svg.appendChild(g);
+        viewport.appendChild(g);
       });
+
+      const activeNode = visibleNodes.find((n) => n.id === selectedNodeId);
+      if (activeNode) renderInspector(activeNode);
     }
 
-    render("");
+    renderGraph("");
+    applyTransform();
+
     if (filterInput) {
-      filterInput.addEventListener("input", () => render(filterInput.value));
+      filterInput.addEventListener("input", () => renderGraph(filterInput.value));
     }
   });
 </script>
